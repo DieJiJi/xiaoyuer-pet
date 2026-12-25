@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "id": "type_text",
+  "name": "输入文字",
+  "version": "1.0.0",
+  "description": "向当前聚焦的应用窗口输入指定文字（剪贴板粘贴或 SendInput Unicode，需桌面确认）。",
+  "trigger_phrases": ["输入", "打字", "帮我输入", "帮我打字", "输入文字"],
+  "tier": "sensitive",
+  "entry_type": "python",
+  "enabled": true,
+  "timeout_ms": 5000,
+  "cooldown_ms": 1000,
+  "default_args": {},
+  "input_schema": {
+    "type": "object",
+    "required": ["text"],
+    "properties": {
+      "text": {
+        "type": "string",
+        "description": "要输入的文字内容"
+      },
+      "app": {
+        "type": "string",
+        "description": "可选：先聚焦到指定的白名单应用窗口"
+      },
+      "method": {
+        "type": "string",
+        "enum": ["auto", "clipboard", "sendinput"],
+        "description": "输入方式：auto（优先剪贴板粘贴，失败回退 SendInput Unicode）"
+      }
+    }
+  }
+}

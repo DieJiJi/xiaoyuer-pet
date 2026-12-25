@@ -82,7 +82,8 @@
     }
     input[type="text"],
     input[type="password"],
-    select {
+    select,
+    textarea {
       width: 100%;
       padding: 7px 10px;
       border: 1px solid var(--border);
@@ -90,10 +91,34 @@
       background: transparent;
       color: var(--text);
       font-size: 13px;
+      font-family: inherit;
       outline: none;
     }
-    input:focus, select:focus {
+    textarea {
+      resize: vertical;
+      min-height: 68px;
+      line-height: 1.45;
+    }
+    input:focus, select:focus, textarea:focus {
       border-color: var(--primary);
+    }
+    .scale-control-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .scale-control-row input[type="range"] {
+      flex: 1;
+      accent-color: var(--primary);
+      cursor: pointer;
+    }
+    .scale-readout {
+      min-width: 112px;
+      text-align: right;
+      font-size: 12px;
+      font-weight: 600;
+      font-family: Consolas, monospace;
+      color: var(--primary);
     }
     .row {
       display: flex;
@@ -233,6 +258,21 @@
       text-overflow: ellipsis;
       font-family: Consolas, monospace;
     }
+    .wl-dropzone {
+      border: 1.5px dashed var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      margin-bottom: 8px;
+      text-align: center;
+      font-size: 12px;
+      color: var(--muted);
+      transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+    }
+    .wl-dropzone.is-dragover {
+      border-color: var(--primary);
+      background: rgba(43, 139, 230, 0.1);
+      color: var(--primary);
+    }
     .btn-danger {
       color: var(--err);
       border-color: var(--err);
@@ -260,9 +300,32 @@
         <label for="service-mode">运行模式</label>
         <select id="service-mode">
           <option value="local">纯本地模式（快速测速，不连云端；本地指令 + 短句兜底）</option>
+          <option value="deepseek">DeepSeek 直连模式（OpenAI 兼容流式对话，无需 AstrBot）</option>
           <option value="cloud">云端大脑模式（连接 AstrBot Bridge 进行深度对话）</option>
         </select>
         <div class="hint" id="mode-hint">纯本地模式下不会发起任何云端 WebSocket 连接，无需填写 Bridge URL 与 Token。</div>
+      </div>
+      <div id="deepseek-fields" style="display: none; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border);">
+        <div class="field">
+          <label for="deepseek-baseurl">DeepSeek Base URL</label>
+          <input id="deepseek-baseurl" type="text" placeholder="https://api.deepseek.com/v1" />
+        </div>
+        <div class="field">
+          <label for="deepseek-apikey">DeepSeek API Key</label>
+          <div class="row">
+            <input id="deepseek-apikey" type="password" placeholder="粘贴 DeepSeek API Key（仅保存在本机用户配置，绝不写入日志）" />
+            <button type="button" class="btn" data-toggle-secret="deepseek-apikey">显示</button>
+          </div>
+          <div class="hint">密钥仅保存在用户数据目录的 config.json，不会被记录到任何日志或提交到仓库。</div>
+        </div>
+        <div class="field">
+          <label for="deepseek-model">DeepSeek 模型（Model）</label>
+          <input id="deepseek-model" type="text" placeholder="deepseek-chat" />
+        </div>
+        <div class="field">
+          <label for="deepseek-persona">人设提示词（Persona Prompt）</label>
+          <textarea id="deepseek-persona" rows="3" placeholder="你是小鱼儿，主人贴心又活泼的桌面宠物助手。回复自然简短，适合语音朗读。"></textarea>
+        </div>
       </div>
       <div id="bridge-fields">
         <div class="field">
@@ -334,7 +397,10 @@
         <span id="wl-count-badge" class="badge badge-warn">0 个已启用</span>
       </div>
       <div class="hint" style="margin-bottom: 8px;">
-        点击“扫描本机应用”自动识别桌面与开始菜单快捷方式（已过滤系统危险程序与卸载/帮助项），勾选后一键批量添加，无需手动填路径。
+        支持直接点击“选择快捷方式 / .exe”挑选桌面快捷方式（.lnk，如夸克网盘）、“浏览文件夹批量添加”，或直接把桌面快捷方式拖到下方虚线框内；系统会自动解析目标 .exe 并使用快捷方式名称，无需扫描或去安装目录找 exe。
+      </div>
+      <div id="wl-dropzone" class="wl-dropzone">
+        将桌面快捷方式（.lnk）或程序（.exe）拖到这里即可直接加入白名单
       </div>
 
       <label>已登记白名单（支持启用/禁用与移除）</label>
@@ -346,6 +412,8 @@
       <div class="wl-toolbar">
         <input id="wl-search" type="text" placeholder="搜索应用名称或 .exe 路径…" />
         <button type="button" class="btn" id="btn-wl-rescan">扫描本机应用</button>
+        <button type="button" class="btn" id="btn-wl-pick-folder">浏览文件夹批量添加</button>
+        <button type="button" class="btn btn-primary" id="btn-wl-pick-files">选择快捷方式 / .exe</button>
         <button type="button" class="btn" id="btn-wl-select-all">全选</button>
         <button type="button" class="btn btn-primary" id="btn-wl-bulk-add" disabled>批量加入所选 (0)</button>
       </div>
@@ -358,9 +426,20 @@
       </div>
     </section>
 
-    <!-- 5. 系统与用户数据目录 -->
+    <!-- 5. 桌宠大小、启动与用户数据目录 -->
     <section class="card">
-      <div class="card-title"><span>5. 启动与数据目录</span></div>
+      <div class="card-title"><span>5. 桌宠大小、启动与数据目录</span></div>
+      <div class="field">
+        <label for="pet-scale-slider">桌宠缩放比例（实时预览，不影响设置窗口尺寸）</label>
+        <div class="scale-control-row">
+          <span class="hint" style="margin:0;">50%</span>
+          <input id="pet-scale-slider" type="range" min="0.5" max="2.0" step="0.01" value="1.0" />
+          <span class="hint" style="margin:0;">200%</span>
+          <span id="pet-scale-readout" class="scale-readout">100% (340×420)</span>
+          <button type="button" class="btn btn-sm" id="btn-reset-scale">重置</button>
+        </div>
+        <div class="hint">拖动滑块可平滑调节任意中间比例并实时预览桌宠大小，松手自动持久化保存。</div>
+      </div>
       <div class="field switch-row">
         <div>
           <label for="chk-autostart" style="margin-bottom: 0;">开机自动启动小鱼儿桌宠</label>
@@ -398,6 +477,11 @@
       const elSovitsBadge = document.getElementById("sovits-badge");
       const elServiceMode = document.getElementById("service-mode");
       const elModeHint = document.getElementById("mode-hint");
+      const elDeepseekFields = document.getElementById("deepseek-fields");
+      const elDeepseekBaseUrl = document.getElementById("deepseek-baseurl");
+      const elDeepseekApiKey = document.getElementById("deepseek-apikey");
+      const elDeepseekModel = document.getElementById("deepseek-model");
+      const elDeepseekPersona = document.getElementById("deepseek-persona");
       const elBridgeFields = document.getElementById("bridge-fields");
       const elBridgeUrl = document.getElementById("bridge-url");
       const elBridgeToken = document.getElementById("bridge-token");
@@ -407,6 +491,8 @@
       const elAsrKey = document.getElementById("asr-key");
       const elTtsUrl = document.getElementById("tts-url");
       const elSovitsDir = document.getElementById("sovits-dir");
+      const elPetScaleSlider = document.getElementById("pet-scale-slider");
+      const elPetScaleReadout = document.getElementById("pet-scale-readout");
       const elAutoStart = document.getElementById("chk-autostart");
       const elUserDataPath = document.getElementById("userdata-path");
       const elStatusBar = document.getElementById("status-bar");
@@ -608,6 +694,166 @@
       document.getElementById("btn-wl-rescan").addEventListener("click", runWhitelistScan);
       elWlSearch.addEventListener("input", renderScannedList);
 
+      async function saveWhitelistNow(successMsg) {
+        const res = await api.saveWhitelist({
+          entries: wlEntries,
+          aliases: wlAliases,
+          cooldownSec: wlCooldownSec,
+        });
+        if (res && res.ok) {
+          if (res.whitelist) {
+            wlEntries = Array.isArray(res.whitelist.entries) ? res.whitelist.entries : [];
+            wlAliases = res.whitelist.aliases || {};
+            wlCooldownSec = typeof res.whitelist.cooldownSec === "number" ? res.whitelist.cooldownSec : 3.0;
+          }
+          renderCurrentWhitelist();
+          renderScannedList();
+          elWlStatus.textContent = successMsg || "白名单已保存生效（已热重载，无需重启）！";
+          setStatus(successMsg || "应用白名单已原子保存并热重载！", "ok");
+          return true;
+        }
+        elWlStatus.textContent = (res && res.error) || "保存白名单失败";
+        setStatus((res && res.error) || "保存白名单失败", "err");
+        return false;
+      }
+
+      function mergeItemsIntoWhitelist(items) {
+        const existingNames = new Set(wlEntries.map((e) => e.name.toLowerCase()));
+        const existingPaths = new Set(wlEntries.map((e) => normPathKey(e.path)));
+        let added = 0;
+        let dupes = 0;
+        for (const item of items || []) {
+          const pKey = normPathKey(item.path);
+          if (!pKey) continue;
+          if (existingPaths.has(pKey)) {
+            dupes += 1;
+            continue;
+          }
+          let finalName = item.name || item.exeName || "App";
+          let suffix = 2;
+          while (existingNames.has(finalName.toLowerCase())) {
+            finalName = (item.name || "App") + " (" + suffix + ")";
+            suffix += 1;
+          }
+          existingNames.add(finalName.toLowerCase());
+          existingPaths.add(pKey);
+          wlEntries.push({
+            name: finalName,
+            path: item.path,
+            args: [],
+            cwd: "",
+            enabled: true,
+          });
+          added += 1;
+        }
+        return { added, dupes };
+      }
+
+      document.getElementById("btn-wl-pick-folder").addEventListener("click", async () => {
+        if (typeof api.pickWhitelistFolder !== "function") return;
+        elWlStatus.textContent = "正在扫描所选文件夹中的 .exe / .lnk…";
+        try {
+          const res = await api.pickWhitelistFolder();
+          if (!res || res.canceled) {
+            elWlStatus.textContent = "已取消选择文件夹";
+            return;
+          }
+          if (!res.ok) {
+            elWlStatus.textContent = res.error || "扫描文件夹失败";
+            return;
+          }
+          const found = Array.isArray(res.items) ? res.items : [];
+          const { added, dupes } = mergeItemsIntoWhitelist(found);
+          const skippedDanger = Number(res.skippedDangerousCount || 0);
+          renderCurrentWhitelist();
+          renderScannedList();
+          const summaryParts = ["文件夹扫描新增 " + added + " 个应用"];
+          if (dupes > 0) summaryParts.push("去重 " + dupes + " 个");
+          if (skippedDanger > 0) summaryParts.push("拦截危险程序 " + skippedDanger + " 个");
+          if (added > 0) {
+            await saveWhitelistNow(summaryParts.join("，") + "（已热重载生效）");
+          } else {
+            elWlStatus.textContent = summaryParts.join("，");
+          }
+        } catch (_err) {
+          elWlStatus.textContent = "文件夹扫描出错";
+        }
+      });
+
+      document.getElementById("btn-wl-pick-files").addEventListener("click", async () => {
+        if (typeof api.pickWhitelistFiles !== "function") return;
+        try {
+          const res = await api.pickWhitelistFiles();
+          if (!res || res.canceled) {
+            return;
+          }
+          if (!res.ok) {
+            elWlStatus.textContent = res.error || "选择文件失败";
+            return;
+          }
+          const found = Array.isArray(res.items) ? res.items : [];
+          const rejected = Array.isArray(res.rejected) ? res.rejected : [];
+          const { added, dupes } = mergeItemsIntoWhitelist(found);
+          renderCurrentWhitelist();
+          renderScannedList();
+          const parts = ["文件选择新增 " + added + " 个应用"];
+          if (dupes > 0) parts.push("去重 " + dupes + " 个");
+          if (rejected.length > 0) parts.push("拦截不安全/无效项 " + rejected.length + " 个");
+          if (added > 0) {
+            await saveWhitelistNow(parts.join("，") + "（已热重载生效）");
+          } else {
+            elWlStatus.textContent = parts.join("，");
+          }
+        } catch (_err) {
+          elWlStatus.textContent = "选择文件出错";
+        }
+      });
+
+      const elWlDropzone = document.getElementById("wl-dropzone");
+      if (elWlDropzone && typeof api.resolveWhitelistFiles === "function") {
+        elWlDropzone.addEventListener("dragover", (e) => {
+          e.preventDefault();
+          elWlDropzone.classList.add("is-dragover");
+        });
+        elWlDropzone.addEventListener("dragleave", () => {
+          elWlDropzone.classList.remove("is-dragover");
+        });
+        elWlDropzone.addEventListener("drop", async (e) => {
+          e.preventDefault();
+          elWlDropzone.classList.remove("is-dragover");
+          const files = e.dataTransfer && e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
+          const paths = files
+            .map((f) => (typeof api.getPathForFile === "function" ? api.getPathForFile(f) : f.path || ""))
+            .filter(Boolean);
+          if (paths.length === 0) {
+            elWlStatus.textContent = "未检测到有效的本地快捷方式或 .exe 文件";
+            return;
+          }
+          try {
+            const res = await api.resolveWhitelistFiles(paths);
+            if (!res || !res.ok) {
+              elWlStatus.textContent = (res && res.error) || "解析拖入文件失败";
+              return;
+            }
+            const found = Array.isArray(res.items) ? res.items : [];
+            const rejected = Array.isArray(res.rejected) ? res.rejected : [];
+            const { added, dupes } = mergeItemsIntoWhitelist(found);
+            renderCurrentWhitelist();
+            renderScannedList();
+            const parts = ["拖入新增 " + added + " 个应用"];
+            if (dupes > 0) parts.push("去重 " + dupes + " 个");
+            if (rejected.length > 0) parts.push("拦截不安全/无效项 " + rejected.length + " 个");
+            if (added > 0) {
+              await saveWhitelistNow(parts.join("，") + "（已热重载生效）");
+            } else {
+              elWlStatus.textContent = parts.join("，");
+            }
+          } catch (_err) {
+            elWlStatus.textContent = "解析拖入文件出错";
+          }
+        });
+      }
+
       elWlSelectAll.addEventListener("click", () => {
         const existingPathSet = new Set(wlEntries.map((e) => normPathKey(e.path)));
         const available = getFilteredScannedItems().filter((it) => !existingPathSet.has(normPathKey(it.path)));
@@ -661,25 +907,7 @@
       document.getElementById("btn-wl-save").addEventListener("click", async () => {
         commitSelectedScannedItems();
         elWlStatus.textContent = "正在原子保存白名单…";
-        const res = await api.saveWhitelist({
-          entries: wlEntries,
-          aliases: wlAliases,
-          cooldownSec: wlCooldownSec,
-        });
-        if (res && res.ok) {
-          if (res.whitelist) {
-            wlEntries = Array.isArray(res.whitelist.entries) ? res.whitelist.entries : [];
-            wlAliases = res.whitelist.aliases || {};
-            wlCooldownSec = typeof res.whitelist.cooldownSec === "number" ? res.whitelist.cooldownSec : 3.0;
-          }
-          renderCurrentWhitelist();
-          renderScannedList();
-          elWlStatus.textContent = "白名单已保存生效（已热重载，无需重启）！";
-          setStatus("应用白名单已原子保存并热重载！", "ok");
-        } else {
-          elWlStatus.textContent = (res && res.error) || "保存白名单失败";
-          setStatus((res && res.error) || "保存白名单失败", "err");
-        }
+        await saveWhitelistNow("白名单已保存生效（已热重载，无需重启）！");
       });
 
       function setStatus(msg, kind) {
@@ -693,17 +921,89 @@
       elAsrProvider.addEventListener("change", syncAsrFields);
 
       function syncModeFields() {
-        const isLocal = elServiceMode.value !== "cloud";
+        const mode = elServiceMode.value;
+        if (elDeepseekFields) {
+          elDeepseekFields.style.display = mode === "deepseek" ? "block" : "none";
+        }
         if (elBridgeFields) {
-          elBridgeFields.style.opacity = isLocal ? "0.55" : "1";
+          elBridgeFields.style.display = mode === "cloud" ? "block" : "none";
         }
         if (elModeHint) {
-          elModeHint.textContent = isLocal
-            ? "纯本地模式下不会发起任何云端 WebSocket 连接，无需填写 Bridge URL 与 Token。"
-            : "云端模式下将连接下方 AstrBot Bridge 进行深度对话，同时保留本地快路径指令加速。";
+          if (mode === "deepseek") {
+            elModeHint.textContent = "DeepSeek 直连模式通过 OpenAI 兼容接口流式对话，无需搭建 AstrBot，同时支持本地动作后的语音确认。";
+          } else if (mode === "cloud") {
+            elModeHint.textContent = "云端模式下将连接下方 AstrBot Bridge 进行深度对话，同时保留本地快路径指令加速与动作后语音确认。";
+          } else {
+            elModeHint.textContent = "纯本地模式下不会发起任何云端连接，无需填写 Bridge 或 DeepSeek 密钥。";
+          }
         }
       }
       elServiceMode.addEventListener("change", syncModeFields);
+
+      let scalePreviewTimer = null;
+      let pendingScaleValue = null;
+
+      function updateScaleReadout(scaleVal) {
+        const s = Math.max(0.5, Math.min(2.0, Math.round(Number(scaleVal || 1.0) * 100) / 100));
+        if (elPetScaleSlider) {
+          elPetScaleSlider.value = String(s);
+        }
+        if (elPetScaleReadout) {
+          const w = Math.round(340 * s);
+          const h = Math.round(420 * s);
+          elPetScaleReadout.textContent = Math.round(s * 100) + "% (" + w + "×" + h + ")";
+        }
+        return s;
+      }
+
+      if (elPetScaleSlider) {
+        elPetScaleSlider.addEventListener("input", () => {
+          const s = updateScaleReadout(elPetScaleSlider.value);
+          if (typeof api.setPetScale === "function") {
+            pendingScaleValue = s;
+            if (scalePreviewTimer !== null) {
+              clearTimeout(scalePreviewTimer);
+            }
+            // 防抖实时预览，避免高频 setBounds 引起主窗抖动
+            scalePreviewTimer = setTimeout(() => {
+              scalePreviewTimer = null;
+              if (pendingScaleValue !== null) {
+                const target = pendingScaleValue;
+                pendingScaleValue = null;
+                api.setPetScale(target, { persist: false });
+              }
+            }, 80);
+          }
+        });
+        elPetScaleSlider.addEventListener("change", async () => {
+          if (scalePreviewTimer !== null) {
+            clearTimeout(scalePreviewTimer);
+            scalePreviewTimer = null;
+          }
+          const s = updateScaleReadout(elPetScaleSlider.value);
+          pendingScaleValue = null;
+          if (typeof api.setPetScale === "function") {
+            await api.setPetScale(s, { persist: true });
+            setStatus("桌宠大小已调整为 " + Math.round(s * 100) + "% 并保存", "ok");
+          }
+        });
+      }
+
+      const btnResetScale = document.getElementById("btn-reset-scale");
+      if (btnResetScale) {
+        btnResetScale.addEventListener("click", async () => {
+          if (scalePreviewTimer !== null) {
+            clearTimeout(scalePreviewTimer);
+            scalePreviewTimer = null;
+          }
+          const s = updateScaleReadout(1.0);
+          pendingScaleValue = null;
+          if (typeof api.setPetScale === "function") {
+            await api.setPetScale(s, { persist: true });
+            setStatus("桌宠大小已恢复为默认 100%", "ok");
+          }
+        });
+      }
 
       document.querySelectorAll("[data-toggle-secret]").forEach((btn) => {
         btn.addEventListener("click", () => {
@@ -805,10 +1105,18 @@
         renderCurrentWhitelist();
         renderScannedList();
         setStatus("正在保存配置…", "");
+        const selectedMode =
+          elServiceMode.value === "cloud" || elServiceMode.value === "deepseek"
+            ? elServiceMode.value
+            : "local";
         const res = await api.saveSettings({
-          mode: elServiceMode.value === "cloud" ? "cloud" : "local",
+          mode: selectedMode,
           bridgeUrl: elBridgeUrl.value.trim(),
           bridgeToken: elBridgeToken.value.trim(),
+          deepseekBaseUrl: elDeepseekBaseUrl.value.trim(),
+          deepseekApiKey: elDeepseekApiKey.value.trim(),
+          deepseekModel: elDeepseekModel.value.trim(),
+          deepseekPersonaPrompt: elDeepseekPersona.value.trim(),
           asrProvider: elAsrProvider.value,
           asrBaseUrl: elAsrBaseUrl.value.trim(),
           asrApiKey: elAsrKey.value.trim(),
@@ -837,15 +1145,21 @@
         }
         elUserDataPath.textContent = state.userDataDir || "";
         const s = state.settings || {};
-        elServiceMode.value = s.mode === "cloud" ? "cloud" : "local";
+        elServiceMode.value =
+          s.mode === "cloud" || s.mode === "deepseek" ? s.mode : "local";
         elBridgeUrl.value = s.bridgeUrl || "";
         elBridgeToken.value = s.bridgeToken || "";
+        elDeepseekBaseUrl.value = s.deepseekBaseUrl || "https://api.deepseek.com/v1";
+        elDeepseekApiKey.value = s.deepseekApiKey || "";
+        elDeepseekModel.value = s.deepseekModel || "deepseek-chat";
+        elDeepseekPersona.value = s.deepseekPersonaPrompt || "";
         elAsrProvider.value = s.asrProvider || "openai_compatible";
         elAsrBaseUrl.value = s.asrBaseUrl || "https://api.siliconflow.cn/v1";
         elAsrKey.value = s.asrApiKey || "";
         elTtsUrl.value = s.ttsBaseUrl || "http://127.0.0.1:9880";
         elSovitsDir.value = s.gptSovitsDir || "";
         elAutoStart.checked = Boolean(s.autoStart);
+        updateScaleReadout(typeof s.scale === "number" ? s.scale : 1.0);
         const wl = state.whitelist || {};
         wlEntries = Array.isArray(wl.entries) ? wl.entries : [];
         wlAliases = wl.aliases || {};

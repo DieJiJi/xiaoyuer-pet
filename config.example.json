@@ -11,6 +11,15 @@
     "connect_timeout": 10,
     "reply_timeout": 90
   },
+  "deepseek": {
+    "base_url": "https://api.deepseek.com/v1",
+    "api_key": "<DEEPSEEK_API_KEY>",
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "model": "deepseek-chat",
+    "persona_prompt": "你是小鱼儿，主人贴心又活泼的桌面宠物助手。回复自然简短，适合语音朗读。",
+    "timeout": 30,
+    "max_history": 16
+  },
   "audio": {
     "sample_rate": 16000,
     "frame_ms": 30,
@@ -105,7 +114,9 @@
     "speak_result": true,
     "auto_approve_open_local": false,
     "auto_approve_open_apps": [],
-    "auto_approve_close_local": false
+    "auto_approve_close_local": false,
+    "auto_approve_type_text": false,
+    "type_text_voice_consent": true
   },
   "fast_path": {
     "enabled": true,

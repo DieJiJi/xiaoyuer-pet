@@ -383,7 +383,8 @@
           return false;
         }
         try {
-          ws.send(JSON.stringify({ type: "mode", mode: mode === "cloud" ? "cloud" : "local" }));
+          const next = mode === "cloud" || mode === "deepseek" ? mode : "local";
+          ws.send(JSON.stringify({ type: "mode", mode: next }));
           return true;
         } catch (_err) {
           return false;

@@ -35,7 +35,7 @@
   const EMOTION_STATES = ["calm", "happy", "excited", "sleepy", "sad", "shy"];
 
   const DEFAULT_CROSSFADE_MS = 220;
-  const RETURN_IDLE_BUFFER_MS = 350;
+  const RETURN_IDLE_BUFFER_MS = 1200;
   const SPEAKING_LEVEL_THRESHOLD = 0.05;
 
   // 默认动作片段友好中文名映射表
@@ -133,7 +133,10 @@
     let speakingLevel = 0;
     let dragging = false;
     let activeClip = null;
+    let activeClipLoop = false;
     let manualClipId = null;
+    let manualLoopOverride = null; // null: 使用片段默认; true: 强制循环; false: 强制单次
+    let motionDisabled = false; // true: 关闭动作，强制展示静态 PNG 且不播放任何动作
     let returnTimer = null;
     let idleRotateTimer = null;
 
@@ -176,6 +179,51 @@
       return out;
     }
 
+    /**
+     * 获取适合“自动随机轮播”的全部唯一动作池：
+     * - 按 file 去重（排除 speaking_* 与 idle_calm_02 等别名重复项）
+     * - 排除仅限交互触发（drag）或专用于语音倾听（listening）的动作
+     * - 包含所有日常待机、伸懒腰、平静转圈、开心、兴奋、害羞、委屈、犯困、思考等合适动作
+     */
+    function getAutoRotatePool() {
+      const pool = getAvailableClips();
+      if (!pool.length) {
+        return [];
+      }
+      const byFile = Object.create(null);
+      for (let i = 0; i < pool.length; i += 1) {
+        const c = pool[i];
+        if (isAliasClipId(c.id)) {
+          continue;
+        }
+        const isDragOnly =
+          Array.isArray(c.triggers) &&
+          c.triggers.indexOf("drag") !== -1 &&
+          c.triggers.length === 1;
+        if (
+          isDragOnly ||
+          c.state === "listening" ||
+          c.state === "speaking" ||
+          c.id === "idle_stretch_01"
+        ) {
+          continue;
+        }
+        const key = c.file || c.id;
+        const prev = byFile[key];
+        if (!prev) {
+          byFile[key] = c;
+          continue;
+        }
+        const prevScore = DEFAULT_CLIP_LABELS[prev.id] ? 1 : 0;
+        const curScore = DEFAULT_CLIP_LABELS[c.id] ? 1 : 0;
+        if (curScore > prevScore) {
+          byFile[key] = c;
+        }
+      }
+      const result = Object.keys(byFile).map((k) => byFile[k]);
+      return result.length ? result : pool;
+    }
+
     function filterCandidates(targetState, targetEmotion, trigger, reason) {
       const pool = getAvailableClips();
       if (!pool.length) {
@@ -201,11 +249,33 @@
         }
       }
 
-      // 待机轮播时合并所有 idle / calm 片段，避免一直停留在同一两个循环片段
-      if (reason === "idle_rotate" && (targetState === "idle" || targetState === "calm")) {
-        const idlePool = pool.filter((c) => c.state === "idle" || c.state === "calm");
-        if (idlePool.length) {
-          return idlePool;
+      // 自动轮播（定时切换 / 点击恢复自动）从全部合适动作中随机轮播（不含 stretch）
+      if (
+        (reason === "idle_rotate" || reason === "manual_auto") &&
+        (targetState === "idle" || targetState === "calm")
+      ) {
+        const rotatePool = getAutoRotatePool();
+        if (rotatePool.length) {
+          return rotatePool;
+        }
+      }
+
+      // 动作完成或常规回到 idle：仅回归基础循环待机片段，绝不自动触发伸懒腰（idle_stretch_01）或非循环动作
+      if (targetState === "idle") {
+        const stableIdlePool = pool.filter(
+          (c) =>
+            (c.state === "idle" || c.category === "idle") &&
+            Boolean(c.loop) &&
+            c.id !== "idle_stretch_01"
+        );
+        if (stableIdlePool.length) {
+          const stableByEmotion = stableIdlePool.filter(
+            (c) => Array.isArray(c.emotions) && c.emotions.indexOf(targetEmotion) !== -1
+          );
+          if (stableByEmotion.length) {
+            return stableByEmotion;
+          }
+          return stableIdlePool;
         }
       }
 
@@ -302,19 +372,21 @@
       return chosenPool[chosenPool.length - 1];
     }
 
-    function scheduleReturnToIdle(clip) {
+    function scheduleReturnToIdle(clip, effectiveLoop) {
       clearReturnTimer();
       if (!clip) {
         return;
       }
-      if (!clip.loop) {
+      const isLoop = typeof effectiveLoop === "boolean" ? effectiveLoop : Boolean(clip.loop);
+      if (!isLoop) {
         const waitMs = Math.max(300, (clip.durationMs || 3000) + RETURN_IDLE_BUFFER_MS);
         const expectedClipId = clip.id;
         returnTimer = setTimerFn(() => {
           returnTimer = null;
           if (activeClip && activeClip.id === expectedClipId && !dragging) {
             manualClipId = null;
-            transitionTo(getBaseState(), "return_idle", null);
+            const nextBase = getBaseState();
+            transitionTo(nextBase, "return_idle", null);
           }
         }, waitMs);
         return;
@@ -323,11 +395,11 @@
       if (manualClipId && clip.id === manualClipId) {
         return;
       }
-      // 循环态待机片段按 idleRotateMs 定期轮播到其他 idle/calm 片段
+      // 自动模式下的循环片段按 idleRotateMs 定期随机轮播到全部合适动作中的下一个
       const rotateMs = getIdleRotateMs();
-      if (rotateMs > 0 && (currentState === "idle" || currentState === "calm") && !dragging) {
-        const idlePool = getAvailableClips().filter((c) => c.state === "idle" || c.state === "calm");
-        if (idlePool.length > 1) {
+      if (rotateMs > 0 && voiceState === "idle" && !dragging) {
+        const rotatePool = getAutoRotatePool();
+        if (rotatePool.length > 1) {
           const expectedClipId = clip.id;
           const jitter = Math.round(rotateMs * (0.85 + 0.3 * (Number(rngFn()) || 0)));
           idleRotateTimer = setTimerFn(() => {
@@ -336,7 +408,7 @@
               activeClip &&
               activeClip.id === expectedClipId &&
               !dragging &&
-              (currentState === "idle" || currentState === "calm") &&
+              !manualClipId &&
               voiceState === "idle"
             ) {
               transitionTo("idle", "idle_rotate", null);
@@ -346,11 +418,26 @@
       }
     }
 
-    function emit(reason, clip) {
+    function getMotionMode() {
+      if (motionDisabled) {
+        return "off";
+      }
+      if (manualClipId) {
+        return activeClipLoop ? "manual_loop" : "manual_once";
+      }
+      return "auto";
+    }
+
+    function emit(reason, clip, effectiveLoop) {
       const crossfadeMs =
         pack && typeof pack.defaultCrossfadeMs === "number"
           ? pack.defaultCrossfadeMs
           : DEFAULT_CROSSFADE_MS;
+      const loopVal = clip
+        ? typeof effectiveLoop === "boolean"
+          ? effectiveLoop
+          : Boolean(clip.loop)
+        : false;
       const decision = {
         state: currentState,
         voiceState,
@@ -359,11 +446,15 @@
         online,
         dragging,
         clip: clip || null,
+        loop: loopVal,
         fallback: clip ? "webm" : "png",
         crossfadeMs,
         reason,
         manual: Boolean(manualClipId),
         manualClipId,
+        manualLoop: manualLoopOverride,
+        motionDisabled: Boolean(motionDisabled),
+        motionMode: getMotionMode(),
       };
       onTransition(decision);
       return decision;
@@ -371,24 +462,33 @@
 
     function transitionTo(nextState, reason, trigger) {
       const normalized = normalizeFromList(nextState, ALL_STATES, "idle");
-      // 语音服务离线时仍播放 idle 动作包动画，仅在无可用片段或视频失败时回退 PNG
+      // 语音服务离线时仍播放 idle 动作包动画，仅在无可用片段、关闭动作或视频失败时回退 PNG
       currentState = online ? normalized : "idle";
       manualClipId = null;
       clearReturnTimer();
 
+      if (motionDisabled) {
+        activeClip = null;
+        activeClipLoop = false;
+        return emit(reason ? `${reason}:motion_disabled` : "motion_disabled", null, false);
+      }
+
       const candidates = filterCandidates(currentState, emotion, online ? trigger : null, reason);
       const nowMs = nowFn();
-      const selected = pickWeightedClip(candidates, nowMs, reason === "idle_rotate");
+      const avoidCurrent = reason === "idle_rotate" || reason === "manual_auto";
+      const selected = pickWeightedClip(candidates, nowMs, avoidCurrent);
 
       if (!selected) {
         activeClip = null;
-        return emit(reason ? `${reason}:fallback_png` : "fallback_png", null);
+        activeClipLoop = false;
+        return emit(reason ? `${reason}:fallback_png` : "fallback_png", null, false);
       }
 
       activeClip = selected;
+      activeClipLoop = Boolean(selected.loop);
       lastPlayedAt[selected.id] = nowMs;
-      scheduleReturnToIdle(selected);
-      return emit(reason || "transition", selected);
+      scheduleReturnToIdle(selected, activeClipLoop);
+      return emit(reason || "transition", selected, activeClipLoop);
     }
 
     return {
@@ -409,18 +509,47 @@
           dragging = false;
           voiceState = "idle";
           speakingLevel = 0;
+          if (motionDisabled) {
+            clearReturnTimer();
+            activeClip = null;
+            activeClipLoop = false;
+            return emit("offline:motion_disabled", null, false);
+          }
+          if (manualClipId && activeClip) {
+            return emit("offline_keep_manual", activeClip, activeClipLoop);
+          }
           return transitionTo("idle", "offline", null);
+        }
+        if (motionDisabled) {
+          clearReturnTimer();
+          activeClip = null;
+          activeClipLoop = false;
+          return emit("online:motion_disabled", null, false);
+        }
+        if (manualClipId && activeClip) {
+          return emit("online_keep_manual", activeClip, activeClipLoop);
         }
         return transitionTo(getBaseState(), "online", null);
       },
 
       setVoiceState(nextVoiceState) {
         const norm = normalizeFromList(nextVoiceState, VOICE_STATES, "idle");
+        const prevVoiceState = voiceState;
         voiceState = norm;
         if (norm !== "speaking") {
           speakingLevel = 0;
         }
+        if (motionDisabled) {
+          clearReturnTimer();
+          activeClip = null;
+          activeClipLoop = false;
+          return this.getSnapshot();
+        }
         if (dragging) {
+          return this.getSnapshot();
+        }
+        // 手动播放（单次/循环）期间收到重复 idle 状态同步，不打断当前手动动作
+        if (manualClipId && norm === "idle" && prevVoiceState === "idle") {
           return this.getSnapshot();
         }
         if (norm === "idle" && online && pendingEmotion) {
@@ -437,7 +566,11 @@
         const norm = normalizeFromList(nextEmotion, EMOTION_STATES, "calm");
         const changed = norm !== emotion;
         emotion = norm;
-        if (!online || dragging) {
+        if (motionDisabled || !online || dragging) {
+          return this.getSnapshot();
+        }
+        // 手动单次/循环动作进行中且未处于活跃语音态时，记录情绪但不打断手动播放
+        if (manualClipId && voiceState === "idle") {
           return this.getSnapshot();
         }
         // 语音忙碌时（listening/thinking/speaking）保留语音主状态，暂存非 calm 情绪待回到空闲态播放
@@ -455,7 +588,7 @@
       setSpeakingLevel(level) {
         const num = Number(level);
         speakingLevel = Number.isFinite(num) ? Math.max(0, Math.min(1, num)) : 0;
-        if (!online || dragging) {
+        if (motionDisabled || !online || dragging) {
           return this.getSnapshot();
         }
         if (speakingLevel >= SPEAKING_LEVEL_THRESHOLD && currentState !== "speaking") {
@@ -466,7 +599,7 @@
       },
 
       triggerClick() {
-        if (!online || dragging) {
+        if (motionDisabled || !online || dragging || manualClipId) {
           return this.getSnapshot();
         }
         // 语音交互进行中时不抢占主状态
@@ -487,6 +620,12 @@
           return this.getSnapshot();
         }
         dragging = next;
+        if (motionDisabled) {
+          clearReturnTimer();
+          activeClip = null;
+          activeClipLoop = false;
+          return this.getSnapshot();
+        }
         if (dragging) {
           return transitionTo("excited", "drag_start", "drag");
         }
@@ -494,13 +633,13 @@
       },
 
       onClipEnded(clipId) {
-        if (!activeClip) {
+        if (motionDisabled || !activeClip) {
           return this.getSnapshot();
         }
         if (clipId && activeClip.id !== clipId) {
           return this.getSnapshot();
         }
-        if (activeClip.loop) {
+        if (activeClipLoop) {
           return this.getSnapshot();
         }
         clearReturnTimer();
@@ -508,7 +647,8 @@
           return this.getSnapshot();
         }
         manualClipId = null;
-        return transitionTo(getBaseState(), "clip_ended", null);
+        const nextBase = getBaseState();
+        return transitionTo(nextBase, "clip_ended", null);
       },
 
       onClipFailed(clipId) {
@@ -528,6 +668,25 @@
 
       getAvailableClips() {
         return getAvailableClips().slice();
+      },
+
+      getAutoRotateClips() {
+        return getAutoRotatePool().slice();
+      },
+
+      getManualLoop() {
+        return manualLoopOverride;
+      },
+
+      setManualLoop(enabled) {
+        manualLoopOverride = typeof enabled === "boolean" ? enabled : null;
+        if (manualClipId && activeClip && activeClip.id === manualClipId) {
+          activeClipLoop =
+            manualLoopOverride !== null ? manualLoopOverride : Boolean(activeClip.loop);
+          scheduleReturnToIdle(activeClip, activeClipLoop);
+          return emit("manual_loop_toggle", activeClip, activeClipLoop);
+        }
+        return this.getSnapshot();
       },
 
       getManualMenuItems() {
@@ -569,7 +728,7 @@
         }));
       },
 
-      playClipById(clipId) {
+      playClipById(clipId, playOpts) {
         if (typeof clipId !== "string" || !clipId.trim()) {
           return this.getSnapshot();
         }
@@ -578,16 +737,47 @@
         if (!selected) {
           return this.getSnapshot();
         }
+        motionDisabled = false;
         clearReturnTimer();
         manualClipId = selected.id;
         currentState = selected.state || "idle";
         activeClip = selected;
+        if (playOpts && typeof playOpts.loop === "boolean") {
+          activeClipLoop = playOpts.loop;
+        } else if (manualLoopOverride !== null) {
+          activeClipLoop = manualLoopOverride;
+        } else {
+          activeClipLoop = Boolean(selected.loop);
+        }
         lastPlayedAt[selected.id] = nowFn();
-        scheduleReturnToIdle(selected);
-        return emit("manual_select", selected);
+        scheduleReturnToIdle(selected, activeClipLoop);
+        return emit("manual_select", selected, activeClipLoop);
+      },
+
+      setMotionDisabled(disabled) {
+        const next = Boolean(disabled);
+        motionDisabled = next;
+        clearReturnTimer();
+        if (motionDisabled) {
+          manualClipId = null;
+          activeClip = null;
+          activeClipLoop = false;
+          return emit("motion_disabled", null, false);
+        }
+        manualClipId = null;
+        return transitionTo(online ? getBaseState() : "idle", "manual_auto", null);
+      },
+
+      isMotionDisabled() {
+        return Boolean(motionDisabled);
+      },
+
+      getMotionMode() {
+        return getMotionMode();
       },
 
       clearManualClip() {
+        motionDisabled = false;
         manualClipId = null;
         return transitionTo(online ? getBaseState() : "idle", "manual_auto", null);
       },
@@ -601,10 +791,14 @@
           online,
           dragging,
           clip: activeClip,
+          loop: activeClipLoop,
           fallback: activeClip ? "webm" : "png",
           brokenCount: Object.keys(brokenClipIds).length,
           manual: Boolean(manualClipId),
           manualClipId,
+          manualLoop: manualLoopOverride,
+          motionDisabled: Boolean(motionDisabled),
+          motionMode: getMotionMode(),
         };
       },
 

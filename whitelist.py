@@ -235,29 +235,60 @@ class WindowsProcessController:
         if sys.platform != "win32" or not pids:
             return []
         user32 = ctypes.windll.user32
-        hwnds: list[int] = []
+        scored: list[tuple[tuple[int, int, int, int, int], int]] = []
         enum_proc_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        GWL_EXSTYLE = -20
+        WS_EX_TOOLWINDOW = 0x00000080
+        GW_OWNER = 4
+
+        class _RECT(ctypes.Structure):
+            _fields_ = [
+                ("left", wintypes.LONG),
+                ("top", wintypes.LONG),
+                ("right", wintypes.LONG),
+                ("bottom", wintypes.LONG),
+            ]
 
         def _cb(hwnd: int, _lparam: int) -> bool:
             proc_id = wintypes.DWORD(0)
             user32.GetWindowThreadProcessId(hwnd, ctypes.byref(proc_id))
             if int(proc_id.value) in pids:
-                if not visible_only or user32.IsWindowVisible(hwnd):
-                    # 排除无标题纯辅助不可见窗口
-                    title_len = user32.GetWindowTextLengthW(hwnd)
-                    if title_len > 0 or user32.IsWindowVisible(hwnd):
-                        hwnds.append(int(hwnd))
+                is_vis = bool(user32.IsWindowVisible(hwnd))
+                if not visible_only or is_vis:
+                    title_len = int(user32.GetWindowTextLengthW(hwnd) or 0)
+                    if title_len > 0 or is_vis:
+                        ex_style = int(user32.GetWindowLongW(hwnd, GWL_EXSTYLE) or 0)
+                        is_tool = bool(ex_style & WS_EX_TOOLWINDOW)
+                        has_owner = bool(user32.GetWindow(hwnd, GW_OWNER))
+                        rect = _RECT()
+                        area = 0
+                        if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                            w = max(0, int(rect.right - rect.left))
+                            h = max(0, int(rect.bottom - rect.top))
+                            area = w * h
+                        # 优先选择可见、有标题、非工具窗、无 owner、面积更大的主窗口（适配 Electron 多窗口）
+                        score = (
+                            1 if is_vis else 0,
+                            1 if (not is_tool and not has_owner) else 0,
+                            1 if title_len > 0 else 0,
+                            1 if not user32.IsIconic(hwnd) else 0,
+                            area,
+                        )
+                        scored.append((score, int(hwnd)))
             return True
 
         cb = enum_proc_type(_cb)
         user32.EnumWindows(cb, 0)
-        return hwnds
+        scored.sort(key=lambda item: item[0], reverse=True)
+        return [hwnd for _score, hwnd in scored]
 
     def focus_pids(self, pids: set[int]) -> int:
         if sys.platform != "win32" or not pids:
             return 0
         user32 = ctypes.windll.user32
         kernel32 = ctypes.windll.kernel32
+        user32.GetForegroundWindow.restype = wintypes.HWND
         hwnds = self._find_top_windows(pids, visible_only=True)
         if not hwnds:
             hwnds = self._find_top_windows(pids, visible_only=False)
@@ -270,26 +301,52 @@ class WindowsProcessController:
         else:
             user32.ShowWindow(hwnd, self._SW_SHOW)
 
-        fg_hwnd = user32.GetForegroundWindow()
-        cur_tid = kernel32.GetCurrentThreadId()
-        fg_tid = user32.GetWindowThreadProcessId(fg_hwnd, None) if fg_hwnd else 0
-        target_tid = user32.GetWindowThreadProcessId(hwnd, None)
+        def _is_target_foreground() -> bool:
+            fg = int(user32.GetForegroundWindow() or 0)
+            if not fg:
+                return False
+            if fg == hwnd:
+                return True
+            fg_pid = wintypes.DWORD(0)
+            user32.GetWindowThreadProcessId(fg, ctypes.byref(fg_pid))
+            return int(fg_pid.value) in pids
 
-        attached_fg = False
-        attached_target = False
-        try:
-            if fg_tid and fg_tid != cur_tid:
-                attached_fg = bool(user32.AttachThreadInput(fg_tid, cur_tid, True))
-            if target_tid and target_tid != cur_tid:
-                attached_target = bool(user32.AttachThreadInput(target_tid, cur_tid, True))
-            user32.BringWindowToTop(hwnd)
-            user32.SetForegroundWindow(hwnd)
-        finally:
-            if attached_target:
-                user32.AttachThreadInput(target_tid, cur_tid, False)
-            if attached_fg:
-                user32.AttachThreadInput(fg_tid, cur_tid, False)
-        return 1
+        def _attempt_set_foreground() -> None:
+            fg_hwnd = user32.GetForegroundWindow()
+            cur_tid = kernel32.GetCurrentThreadId()
+            fg_tid = user32.GetWindowThreadProcessId(fg_hwnd, None) if fg_hwnd else 0
+            target_tid = user32.GetWindowThreadProcessId(hwnd, None)
+
+            attached_fg = False
+            attached_target = False
+            try:
+                if hasattr(user32, "AllowSetForegroundWindow"):
+                    user32.AllowSetForegroundWindow(0xFFFFFFFF)
+                if fg_tid and fg_tid != cur_tid:
+                    attached_fg = bool(user32.AttachThreadInput(fg_tid, cur_tid, True))
+                if target_tid and target_tid != cur_tid:
+                    attached_target = bool(user32.AttachThreadInput(target_tid, cur_tid, True))
+                user32.BringWindowToTop(hwnd)
+                user32.SetForegroundWindow(hwnd)
+            finally:
+                if attached_target:
+                    user32.AttachThreadInput(target_tid, cur_tid, False)
+                if attached_fg:
+                    user32.AttachThreadInput(fg_tid, cur_tid, False)
+
+        _attempt_set_foreground()
+        if not _is_target_foreground():
+            # 若受 Windows 前台锁阻挡，发一次零副作用 ALT 轻触再重试
+            user32.keybd_event(0x12, 0, 0, 0)
+            user32.keybd_event(0x12, 0, 0x0002, 0)
+            _attempt_set_foreground()
+
+        deadline = time.monotonic() + 0.18
+        while time.monotonic() < deadline:
+            if _is_target_foreground():
+                return 1
+            time.sleep(0.02)
+        return 1 if _is_target_foreground() else 0
 
     def minimize_pids(self, pids: set[int]) -> int:
         if sys.platform != "win32" or not pids:

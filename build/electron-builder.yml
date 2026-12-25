@@ -20,6 +20,7 @@ files:
   - setup.html
   - setup-preload.js
   - package.json
+  - web/menu-layout.js
   - web/**/*
   # 硬性排除：借用的非商用 WebM 动作片段绝不进入安装包（仅保留 manifest.json 与 README.md）
   - "!web/motions/sample/clips/*.webm"

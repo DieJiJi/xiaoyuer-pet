@@ -14,6 +14,35 @@ contextBridge.exposeInMainWorld("petHost", {
     ipcRenderer.send("pet:over-body", Boolean(overBody));
   },
 
+  /** 通知主进程右键自定义菜单开启/关闭（用于外部点击 blur 与 Esc 关闭，关闭后立即恢复非激活态） */
+  setMenuOpen(open) {
+    ipcRenderer.send("pet:menu-open", Boolean(open));
+  },
+
+  /** 监听主进程发来的关闭右键菜单指令（点击窗口外 blur 或按下全局 Escape） */
+  onCloseMenu(callback) {
+    if (typeof callback !== "function") {
+      return () => {};
+    }
+    const listener = (_event, reason) => callback(reason || "host");
+    ipcRenderer.on("pet:close-menu", listener);
+    return () => {
+      ipcRenderer.removeListener("pet:close-menu", listener);
+    };
+  },
+
+  /** 监听主进程在菜单打开/关闭时下发的独立菜单画布扩展与桌宠锚点偏移 */
+  onMenuCanvas(callback) {
+    if (typeof callback !== "function") {
+      return () => {};
+    }
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("pet:menu-canvas", listener);
+    return () => {
+      ipcRenderer.removeListener("pet:menu-canvas", listener);
+    };
+  },
+
   /** 敏感技能确认弹层开启/关闭时通知主进程：置顶显示并临时解除穿透 */
   setConfirmActive(active) {
     ipcRenderer.send("pet:confirm-active", Boolean(active));
@@ -49,9 +78,10 @@ contextBridge.exposeInMainWorld("petHost", {
     ipcRenderer.send("pet:set-scale", Number(scale));
   },
 
-  /** 切换运行模式（"local" | "cloud"）并持久化 */
+  /** 切换运行模式（"local" | "cloud" | "deepseek"）并持久化 */
   setMode(mode) {
-    ipcRenderer.send("pet:set-mode", mode === "cloud" ? "cloud" : "local");
+    const next = mode === "cloud" || mode === "deepseek" ? mode : "local";
+    ipcRenderer.send("pet:set-mode", next);
   },
 
   /** 打开设置与首次运行向导窗口 */
@@ -69,12 +99,17 @@ contextBridge.exposeInMainWorld("petHost", {
     return ipcRenderer.invoke("pet:load-motion-manifest", typeof packId === "string" ? packId : "sample");
   },
 
+  /** 通知主进程是否处于“关闭动作（静态 PNG）”模式，以同步托盘菜单勾选态 */
+  setMotionDisabled(disabled) {
+    ipcRenderer.send("pet:set-motion-disabled", Boolean(disabled));
+  },
+
   /** 监听主进程（托盘菜单）发来的手动动作选择指令；clipId 为 null 表示恢复自动 */
   onManualMotion(callback) {
     if (typeof callback !== "function") {
       return () => {};
     }
-    const listener = (_event, clipId) => callback(clipId);
+    const listener = (_event, payload) => callback(payload);
     ipcRenderer.on("pet:manual-motion", listener);
     return () => {
       ipcRenderer.removeListener("pet:manual-motion", listener);

@@ -99,6 +99,15 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "connect_timeout": 10.0,
         "reply_timeout": 90.0,
     },
+    "deepseek": {
+        "base_url": "https://api.deepseek.com/v1",
+        "api_key": "",
+        "api_key_env": "DEEPSEEK_API_KEY",
+        "model": "deepseek-chat",
+        "persona_prompt": "你是小鱼儿，主人贴心又活泼的桌面宠物助手。回复自然简短，适合语音朗读。",
+        "timeout": 30.0,
+        "max_history": 16,
+    },
     "audio": {
         "sample_rate": 16000,
         "frame_ms": 30,
@@ -154,6 +163,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "auto_approve_open_local": False,
         "auto_approve_open_apps": [],
         "auto_approve_close_local": False,
+        "auto_approve_type_text": False,
+        "type_text_voice_consent": True,
     },
     "fast_path": {
         "enabled": True,
@@ -199,19 +210,24 @@ def load_config(path: str) -> dict[str, Any]:
 
 def normalize_service_mode(mode: Any) -> str:
     val = str(mode or "").strip().lower()
-    return "cloud" if val == "cloud" else "local"
+    if val in ("cloud", "deepseek"):
+        return val
+    return "local"
 
 
 def resolve_service_mode(cfg: Mapping[str, Any]) -> str:
     """
-    解析运行模式（local / cloud）：
-    - 显式 mode == "local" 或 bridge.enabled is False 时一律为纯本地模式（绝不尝试云端 WS 连接）；
-    - 显式 mode == "cloud" 且 bridge.enabled 非 False 时启用云端模式；
+    解析运行模式（local / cloud / deepseek）：
+    - 显式 mode == "deepseek" 时启用 DeepSeek 直连模式（不连 AstrBot Bridge）；
+    - 显式 mode == "local" 或 bridge.enabled is False 时为纯本地模式；
+    - 显式 mode == "cloud" 且 bridge.enabled 非 False 时启用云端 AstrBot Bridge 模式；
     - 缺省默认为纯本地模式。
     """
     bridge_cfg = cfg.get("bridge") if isinstance(cfg.get("bridge"), Mapping) else {}
     bridge_enabled = bridge_cfg.get("enabled")
     raw_mode = str(cfg.get("mode") or "").strip().lower()
+    if raw_mode == "deepseek":
+        return "deepseek"
     if raw_mode == "local" or bridge_enabled is False:
         return "local"
     if raw_mode == "cloud":
@@ -1376,6 +1392,204 @@ class BridgeClient:
             lock.release()
 
 
+class DeepSeekClient:
+    """
+    DeepSeek（OpenAI 兼容 /chat/completions）直连流式客户端（纯标准库实现）。
+    与 BridgeClient 保持一致的 chat(text) 事件流接口：
+      - {"type": "delta", "text": "..."}
+      - {"type": "done", "emotion": "...", "action": None}
+    安全红线：api_key 仅存于内存与用户 config.json，__repr__ 与日志绝不输出密钥。
+    """
+
+    DEFAULT_PERSONA = "你是小鱼儿，主人贴心又活泼的桌面宠物助手。回复自然简短，适合语音朗读。"
+
+    def __init__(
+        self,
+        *,
+        base_url: str = "https://api.deepseek.com/v1",
+        api_key: str = "",
+        model: str = "deepseek-chat",
+        persona_prompt: str = "",
+        timeout: float = 30.0,
+        max_history: int = 16,
+        use_proxy: bool = False,
+    ) -> None:
+        self.base_url = (base_url or "https://api.deepseek.com/v1").strip().rstrip("/")
+        self._api_key = (api_key or "").strip()
+        self.model = (model or "deepseek-chat").strip()
+        self.persona_prompt = (persona_prompt or "").strip() or self.DEFAULT_PERSONA
+        self.timeout = max(3.0, float(timeout))
+        self.max_history = max(0, int(max_history))
+        self.use_proxy = bool(use_proxy)
+        self._history: list[dict[str, str]] = []
+        self._lock: Optional[asyncio.Lock] = None
+
+    def __repr__(self) -> str:
+        return f"DeepSeekClient(base_url={self.base_url!r}, model={self.model!r})"
+
+    async def connect(self) -> None:
+        return None
+
+    async def close(self) -> None:
+        return None
+
+    def _get_lock(self) -> asyncio.Lock:
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        return self._lock
+
+    def _build_messages(self, user_text: str) -> list[dict[str, str]]:
+        msgs: list[dict[str, str]] = [{"role": "system", "content": self.persona_prompt}]
+        if self.max_history > 0 and self._history:
+            msgs.extend(self._history[-self.max_history:])
+        msgs.append({"role": "user", "content": user_text})
+        return msgs
+
+    def _endpoint_url(self) -> str:
+        if self.base_url.endswith("/chat/completions"):
+            return self.base_url
+        return f"{self.base_url}/chat/completions"
+
+    def _stream_http_sync(
+        self,
+        messages: list[dict[str, str]],
+        loop: asyncio.AbstractEventLoop,
+        q: asyncio.Queue[dict[str, Any]],
+        cancel_evt: threading.Event,
+    ) -> None:
+        url = self._endpoint_url()
+        payload = json.dumps(
+            {
+                "model": self.model,
+                "messages": messages,
+                "stream": True,
+            },
+            ensure_ascii=False,
+        ).encode("utf-8")
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream",
+            "Authorization": f"Bearer {self._api_key}",
+        }
+        req = urllib.request.Request(url, data=payload, method="POST", headers=headers)
+        opener = _DEFAULT_OPENER if self.use_proxy else _NO_PROXY_OPENER
+        try:
+            with opener.open(req, timeout=self.timeout) as resp:
+                ctype = str(resp.headers.get("Content-Type", "")).lower()
+                if "text/event-stream" not in ctype and "application/json" in ctype:
+                    raw = resp.read().decode("utf-8", errors="replace")
+                    parsed = json.loads(raw)
+                    choices = parsed.get("choices") or []
+                    content = ""
+                    if choices and isinstance(choices[0], Mapping):
+                        msg_obj = choices[0].get("message") or {}
+                        if isinstance(msg_obj, Mapping):
+                            content = str(msg_obj.get("content") or "")
+                    if content:
+                        loop.call_soon_threadsafe(q.put_nowait, {"type": "delta", "text": content})
+                    loop.call_soon_threadsafe(q.put_nowait, {"type": "_eof"})
+                    return
+
+                for raw_line in resp:
+                    if cancel_evt.is_set():
+                        return
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    if not line or line.startswith(":"):
+                        continue
+                    if not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if data_str == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data_str)
+                    except ValueError:
+                        continue
+                    choices = chunk.get("choices")
+                    if not isinstance(choices, list) or not choices:
+                        continue
+                    delta = choices[0].get("delta") if isinstance(choices[0], Mapping) else None
+                    if isinstance(delta, Mapping):
+                        piece = delta.get("content")
+                        if isinstance(piece, str) and piece:
+                            loop.call_soon_threadsafe(q.put_nowait, {"type": "delta", "text": piece})
+                loop.call_soon_threadsafe(q.put_nowait, {"type": "_eof"})
+        except urllib.error.HTTPError as exc:
+            body_preview = ""
+            with contextlib.suppress(Exception):
+                body_preview = exc.read(256).decode("utf-8", errors="replace")
+            safe_msg = f"http {exc.code}: {body_preview}"
+            if self._api_key:
+                safe_msg = safe_msg.replace(self._api_key, "[REDACTED]")
+            loop.call_soon_threadsafe(
+                q.put_nowait,
+                {"type": "_error", "code": "http_error", "message": safe_msg},
+            )
+        except Exception as exc:
+            safe_msg = f"{type(exc).__name__}: {exc}"
+            if self._api_key:
+                safe_msg = safe_msg.replace(self._api_key, "[REDACTED]")
+            loop.call_soon_threadsafe(
+                q.put_nowait,
+                {"type": "_error", "code": "network_error", "message": safe_msg},
+            )
+
+    async def chat(self, text: str) -> AsyncIterator[dict[str, Any]]:
+        if not self._api_key:
+            raise BridgeAuthError("unauthorized", "deepseek api_key is not configured")
+        user_text = (text or "").strip()
+        if not user_text:
+            yield {"type": "done", "emotion": "calm", "action": None}
+            return
+
+        lock = self._get_lock()
+        await lock.acquire()
+        cancel_evt = threading.Event()
+        try:
+            loop = asyncio.get_running_loop()
+            q: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+            messages = self._build_messages(user_text)
+            log.info("deepseek chat send model=%s base_url=%s", self.model, self.base_url)
+            worker = asyncio.to_thread(self._stream_http_sync, messages, loop, q, cancel_evt)
+            worker_task = asyncio.create_task(worker)
+            reply_parts: list[str] = []
+            try:
+                while True:
+                    ev = await asyncio.wait_for(q.get(), timeout=self.timeout + 5.0)
+                    ev_type = ev.get("type")
+                    if ev_type == "delta":
+                        piece = ev.get("text", "")
+                        if piece:
+                            reply_parts.append(piece)
+                            yield {"type": "delta", "text": piece}
+                    elif ev_type == "_eof":
+                        break
+                    elif ev_type == "_error":
+                        code = str(ev.get("code") or "error")
+                        msg = str(ev.get("message") or "")
+                        if "401" in msg or "403" in msg:
+                            raise BridgeAuthError("unauthorized", msg)
+                        raise BridgeError(code, msg)
+            except asyncio.TimeoutError:
+                cancel_evt.set()
+                raise BridgeError("timeout", "deepseek reply timeout") from None
+            finally:
+                cancel_evt.set()
+                with contextlib.suppress(Exception):
+                    await worker_task
+
+            full_reply = "".join(reply_parts).strip()
+            if full_reply and self.max_history > 0:
+                self._history.append({"role": "user", "content": user_text})
+                self._history.append({"role": "assistant", "content": full_reply})
+                if len(self._history) > self.max_history * 2:
+                    self._history = self._history[-(self.max_history * 2):]
+            emotion = resolve_reply_emotion(None, full_reply)
+            yield {"type": "done", "emotion": emotion, "action": None}
+        finally:
+            lock.release()
+
+
 # =====================================================================
 # TTS：本地 GPT-SoVITS HTTP API
 # =====================================================================
@@ -1671,7 +1885,10 @@ class TurnLatencyProfile:
     asr_ms: float = 0.0
     route_ms: float = 0.0
     path: str = "cloud"
+    mode: str = ""
     skill_ms: float = 0.0
+    local_done_ms: float = 0.0
+    cloud_start_ms: float = 0.0
     bridge_first_delta_ms: float = 0.0
     bridge_done_ms: float = 0.0
     tts_first_ms: float = 0.0
@@ -1687,7 +1904,10 @@ class TurnLatencyProfile:
             "asr_ms": round(self.asr_ms, 2),
             "route_ms": round(self.route_ms, 3),
             "path": self.path,
+            "mode": self.mode,
             "skill_ms": round(self.skill_ms, 2),
+            "local_done_ms": round(self.local_done_ms, 2),
+            "cloud_start_ms": round(self.cloud_start_ms, 2),
             "bridge_first_delta_ms": round(self.bridge_first_delta_ms, 2),
             "bridge_done_ms": round(self.bridge_done_ms, 2),
             "tts_first_ms": round(self.tts_first_ms, 2),
@@ -1707,6 +1927,7 @@ class VoiceService:
         *,
         asr: ASRAdapter,
         bridge: Optional[BridgeClient],
+        deepseek: Optional[DeepSeekClient] = None,
         tts: Any,  # 需提供 async synthesize_async(text) -> wav bytes
         player: AudioPlayer,
         whitelist: AppWhitelist,
@@ -1742,12 +1963,16 @@ class VoiceService:
     ) -> None:
         self.asr = asr
         self.bridge = bridge
+        self.deepseek = deepseek
         self.tts = tts
         self.player = player
         self.whitelist = whitelist
         self.vad = vad
         if mode is None:
-            self._mode = "local" if bridge is None else "cloud"
+            if deepseek is not None and bridge is None:
+                self._mode = "deepseek"
+            else:
+                self._mode = "local" if bridge is None else "cloud"
         else:
             self._mode = normalize_service_mode(mode)
         self.splitter_cfg = dict(splitter_cfg or {})
@@ -1824,6 +2049,8 @@ class VoiceService:
 
         if self.skill_dispatcher is not None and self.skill_dispatcher.on_remember_open_app is None and self.config_path:
             self.skill_dispatcher.on_remember_open_app = self.persist_remember_open_app
+        if self.skill_dispatcher is not None and self.skill_dispatcher.on_remember_type_text is None and self.config_path:
+            self.skill_dispatcher.on_remember_type_text = self.persist_remember_type_text
 
     def set_confirm_channel(
         self,
@@ -1863,9 +2090,14 @@ class VoiceService:
                 raw_cfg["skills"] = skills_node
             existing = skills_node.get("auto_approve_open_apps")
             apps_list = [str(x).strip() for x in existing if isinstance(x, str) and x.strip()] if isinstance(existing, list) else []
-            if not any(x.casefold() == canonical.casefold() for x in apps_list):
+            from whitelist import normalize_name as _norm_app_name
+            canon_norm = _norm_app_name(canonical)
+            if not any(_norm_app_name(x) == canon_norm for x in apps_list):
                 apps_list.append(canonical)
             skills_node["auto_approve_open_apps"] = apps_list
+            cfg_dir = os.path.dirname(self.config_path)
+            if cfg_dir:
+                os.makedirs(cfg_dir, exist_ok=True)
             tmp_path = f"{self.config_path}.tmp.{os.getpid()}.{int(time.time() * 1000)}"
             content = json.dumps(raw_cfg, ensure_ascii=False, indent=2) + "\n"
             with open(tmp_path, "w", encoding="utf-8") as f:
@@ -1882,6 +2114,44 @@ class VoiceService:
             return True
         except Exception as exc:
             log.warning("failed to persist auto_approve_open_apps (%r): %s", canonical, exc)
+            return False
+
+    def persist_remember_type_text(self) -> bool:
+        """将“以后直接输入文字”的记住授权持久化到 config.json 的 skills.auto_approve_type_text。"""
+        if not self.config_path:
+            return False
+        try:
+            if os.path.isfile(self.config_path):
+                with open(self.config_path, "r", encoding="utf-8") as f:
+                    raw_cfg = json.load(f)
+            else:
+                raw_cfg = {}
+            if not isinstance(raw_cfg, dict):
+                raw_cfg = {}
+            skills_node = raw_cfg.get("skills")
+            if not isinstance(skills_node, dict):
+                skills_node = {}
+                raw_cfg["skills"] = skills_node
+            skills_node["auto_approve_type_text"] = True
+            cfg_dir = os.path.dirname(self.config_path)
+            if cfg_dir:
+                os.makedirs(cfg_dir, exist_ok=True)
+            tmp_path = f"{self.config_path}.tmp.{os.getpid()}.{int(time.time() * 1000)}"
+            content = json.dumps(raw_cfg, ensure_ascii=False, indent=2) + "\n"
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                f.write(content)
+            try:
+                os.replace(tmp_path, self.config_path)
+            except OSError:
+                with open(self.config_path, "w", encoding="utf-8") as f:
+                    f.write(content)
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp_path)
+            self._config_sig = self._read_config_sig()
+            log.info("persisted auto_approve_type_text = True in %s", self.config_path)
+            return True
+        except Exception as exc:
+            log.warning("failed to persist auto_approve_type_text: %s", exc)
             return False
 
     @staticmethod
@@ -1919,19 +2189,26 @@ class VoiceService:
             return False
 
     def _log_latency(self, prof: TurnLatencyProfile) -> None:
+        if not prof.mode:
+            prof.mode = self.mode
         data = prof.to_dict()
         self.last_latency = data
         log.info(
-            "latency_profile path=%s vad_speech_ms=%.1f vad_silence_ms=%.1f asr_ms=%.1f "
-            "route_ms=%.3f skill_ms=%.1f bridge_first_ms=%.1f tts_first_ms=%.1f "
+            "latency_profile mode=%s path=%s vad_speech_ms=%.1f vad_silence_ms=%.1f asr_ms=%.1f "
+            "route_ms=%.3f skill_ms=%.1f local_done_ms=%.1f cloud_start_ms=%.1f "
+            "bridge_first_ms=%.1f bridge_done_ms=%.1f tts_first_ms=%.1f "
             "cue_ms=%.1f cue_mode=%s cue_cached=%s reaction_ms=%.1f",
+            data["mode"],
             data["path"],
             data["vad_speech_ms"],
             data["vad_silence_tail_ms"],
             data["asr_ms"],
             data["route_ms"],
             data["skill_ms"],
+            data["local_done_ms"],
+            data["cloud_start_ms"],
             data["bridge_first_delta_ms"],
+            data["bridge_done_ms"],
             data["tts_first_ms"],
             data["cue_ms"],
             data["cue_mode"],
@@ -1959,13 +2236,24 @@ class VoiceService:
         return self._mode
 
     @property
+    def active_cloud_client(self) -> Optional[Any]:
+        if self._mode == "deepseek":
+            return self.deepseek
+        if self._mode == "cloud":
+            return self.bridge
+        return None
+
+    @property
     def is_local_mode(self) -> bool:
-        return self._mode == "local" or self.bridge is None
+        return self._mode == "local" or self.active_cloud_client is None
 
     def set_mode(self, mode: str) -> str:
         target = normalize_service_mode(mode)
         if target == "cloud" and self.bridge is None:
             log.warning("cannot switch to cloud mode in-place: cloud bridge is not configured; staying in local mode")
+            target = "local"
+        elif target == "deepseek" and self.deepseek is None:
+            log.warning("cannot switch to deepseek mode in-place: deepseek client is not configured; staying in local mode")
             target = "local"
         changed = target != self._mode
         self._mode = target
@@ -2042,8 +2330,20 @@ class VoiceService:
             if confirm_pending:
                 # 等待确认期间用户开口（如说“确认/取消”）：绝不取消正在等待确认的技能任务，仅停止播报提示音
                 self.player.stop()
-            elif self.busy and self.barge_in_enabled:
-                await self.barge_in()
+            else:
+                if self.skill_dispatcher is not None:
+                    snap = self.skill_dispatcher.capture_foreground_window()
+                    if snap:
+                        log.info(
+                            "pre-ASR focus remembered: hwnd=%s exe=%s focus_hwnd=%s uia=%s/%s",
+                            snap.get("hwnd"),
+                            snap.get("exe_name"),
+                            snap.get("focus_hwnd"),
+                            snap.get("uia_control_type_name"),
+                            snap.get("uia_automation_id") or snap.get("uia_name"),
+                        )
+                if self.busy and self.barge_in_enabled:
+                    await self.barge_in()
             self._abort_asr()
             self._vad_start_ts = time.perf_counter()
             self._set_state("listening")
@@ -2220,16 +2520,26 @@ class VoiceService:
             self.skill_dispatcher.whitelist = new_wl
             skills_raw = raw_cfg.get("skills")
             if isinstance(skills_raw, Mapping):
-                open_apps: list[str] = []
-                for key in ("auto_approve_open_apps", "auto_approve_apps"):
-                    val = skills_raw.get(key)
-                    if isinstance(val, list):
-                        open_apps.extend(str(x).strip() for x in val if isinstance(x, str) and x.strip())
-                self.skill_dispatcher.set_auto_approve_open_apps(open_apps)
-                self.skill_dispatcher.auto_approve_open_local = bool(
-                    skills_raw.get("auto_approve_open_local", skills_raw.get("auto_approve_local_whitelist", False))
+                has_explicit_apps = (
+                    "auto_approve_open_apps" in skills_raw
+                    or "auto_approve_apps" in skills_raw
                 )
-                self.skill_dispatcher.auto_approve_local_whitelist = self.skill_dispatcher.auto_approve_open_local
+                if has_explicit_apps:
+                    open_apps: list[str] = []
+                    for key in ("auto_approve_open_apps", "auto_approve_apps"):
+                        val = skills_raw.get(key)
+                        if isinstance(val, list):
+                            open_apps.extend(str(x).strip() for x in val if isinstance(x, str) and x.strip())
+                    self.skill_dispatcher.set_auto_approve_open_apps(open_apps)
+                if "auto_approve_open_local" in skills_raw or "auto_approve_local_whitelist" in skills_raw:
+                    self.skill_dispatcher.auto_approve_open_local = bool(
+                        skills_raw.get("auto_approve_open_local", skills_raw.get("auto_approve_local_whitelist", False))
+                    )
+                    self.skill_dispatcher.auto_approve_local_whitelist = self.skill_dispatcher.auto_approve_open_local
+                if "auto_approve_type_text" in skills_raw:
+                    self.skill_dispatcher.set_auto_approve_type_text(bool(skills_raw.get("auto_approve_type_text")))
+                if "type_text_voice_consent" in skills_raw:
+                    self.skill_dispatcher.type_text_voice_consent = bool(skills_raw.get("type_text_voice_consent"))
         self._config_sig = sig
         new_names = new_wl.names()
         log.info(
@@ -2414,6 +2724,7 @@ class VoiceService:
             paused = bool(match.args.get("paused", match.intent == "pause_voice"))
             self.set_mic_paused(paused)
             prof.skill_ms = (time.perf_counter() - t_sk) * 1000.0
+            prof.local_done_ms = (time.perf_counter() - prof.vad_end_ts) * 1000.0
             msg = "已暂停语音监听" if paused else "已恢复语音监听"
             cue = "好哒，先暂停语音监听啦。" if paused else "好哒，恢复语音监听啦。"
             self.event_feed.record(
@@ -2472,10 +2783,18 @@ class VoiceService:
             speak=False,
         )
         prof.skill_ms = (time.perf_counter() - t_sk) * 1000.0
+        prof.local_done_ms = (time.perf_counter() - prof.vad_end_ts) * 1000.0
         if res is None:
             return None
 
-        target_label = str(match.args.get("name") or match.args.get("action") or match.args.get("clip_id") or "")
+        target_label = str(
+            match.args.get("name")
+            or match.args.get("app")
+            or match.args.get("action")
+            or match.args.get("clip_id")
+            or (f"text:{str(match.args.get('text'))[:16]}" if match.args.get("text") else "")
+            or ""
+        )
         self.event_feed.record(
             intent=match.intent,
             target=target_label,
@@ -2659,8 +2978,9 @@ class VoiceService:
         prof: TurnLatencyProfile,
         suppress_cloud_actions: bool = False,
     ) -> tuple[Optional[dict[str, Any]], str, bool]:
-        """执行云端流式对话、切句 TTS 与（非混合模式下的）技能触发。返回 (done_msg, full_reply, bridge_failed)。"""
-        assert self.bridge is not None
+        """执行云端流式对话（AstrBot Bridge 或 DeepSeek 直连）、切句 TTS 与（非混合模式下的）技能触发。返回 (done_msg, full_reply, bridge_failed)。"""
+        client = self.active_cloud_client
+        assert client is not None
         splitter = SentenceSplitter(**self.splitter_cfg)
         sent_q: asyncio.Queue[Optional[str]] = asyncio.Queue()
         worker = asyncio.create_task(self._tts_worker(sent_q, gen, prof))
@@ -2671,7 +2991,7 @@ class VoiceService:
         got_first_delta = False
         try:
             try:
-                async with contextlib.aclosing(self.bridge.chat(outbound_text)) as stream:
+                async with contextlib.aclosing(client.chat(outbound_text)) as stream:
                     async for ev in stream:
                         if ev["type"] == "delta":
                             if not got_first_delta:
@@ -2685,7 +3005,7 @@ class VoiceService:
                             done_msg = ev
             except (BridgeError, OSError) as exc:
                 bridge_failed = True
-                log.error("bridge error: %s", exc)
+                log.error("cloud client error: %s", exc)
             for s in splitter.flush():
                 sent_q.put_nowait(s)
             sent_q.put_nowait(None)
@@ -2741,14 +3061,14 @@ class VoiceService:
     ) -> Optional[dict[str, Any]]:
         gen = self._gen if gen is None else gen
         prof = latency_profile or TurnLatencyProfile(vad_end_ts=time.perf_counter())
+        prof.mode = self.mode
         self._replying = True
-        if not self.player.is_playing:
-            self._set_state("thinking")
 
         # 0. 若配置文件有更新，路由前立即热重载白名单（仅一次 os.stat，<0.02ms）
         self.reload_whitelist_from_config()
 
         # 1. 本地快路径路由（纯规则 + 拼音/别名匹配，无 LLM，<5ms 目标）
+        #    全模式（local / cloud / deepseek）均优先本地路由并立即执行，绝不等待 LLM 思考。
         if self.fast_path_enabled and self.local_router is not None:
             t_route = time.perf_counter()
             match = self.local_router.route(text)
@@ -2756,7 +3076,8 @@ class VoiceService:
             prof.route_ms = route_ms
             if match is not None:
                 log.info(
-                    "local_router hit: intent=%s skill=%s args=%s (%.2fms)",
+                    "local_router hit: mode=%s intent=%s skill=%s args=%s (%.2fms)",
+                    self.mode,
                     match.intent,
                     match.skill_id,
                     match.args,
@@ -2781,18 +3102,37 @@ class VoiceService:
                             if not self.player.is_playing and not self.vad.in_speech:
                                 self._set_state("idle")
                 else:
-                    # 1C. 云端混合路由：先本地立即执行，再把事件+真实结果发给云端让小鱼儿角色口吻回复，
-                    #     禁止云端 META 重复执行；若云端异常或空回复则本地诚实兜底。
+                    # 1C. 云端/DeepSeek 混合路由：
+                    #     (1) 本地立即执行，绝不等待 LLM 思考；
+                    #     (2) 记录本地完成计时后，再延迟调用云端/DeepSeek 以小鱼儿口吻回复；
+                    #     (3) 禁止云端 META 重复执行；云端异常或空回复时本地诚实兜底。
                     prior_ctx = self.event_feed.consume_context_prefix() if self.event_feed is not None else ""
                     local_done = await self._execute_local_route(
                         match, gen=gen, route_ms=route_ms, prof=prof, deliver_cue=False
                     )
                     if local_done is not None:
+                        if prof.local_done_ms <= 0.0:
+                            prof.local_done_ms = (time.perf_counter() - prof.vad_end_ts) * 1000.0
+                        log.info(
+                            "local_immediate_exec mode=%s intent=%s skill=%s ok=%s status=%s "
+                            "route_ms=%.2f skill_ms=%.1f local_done_ms=%.1f -> cloud_reply_after",
+                            self.mode,
+                            match.intent,
+                            match.skill_id,
+                            local_done.get("ok"),
+                            local_done.get("status"),
+                            route_ms,
+                            prof.skill_ms,
+                            prof.local_done_ms,
+                        )
                         # 标记本轮事件已消费（避免下一轮重复附带）
                         if self.event_feed is not None:
                             self.event_feed.consume_context_prefix()
                         try:
                             prof.path = "cloud_hybrid"
+                            if not self.player.is_playing and gen == self._gen:
+                                self._set_state("thinking")
+                            prof.cloud_start_ms = (time.perf_counter() - prof.vad_end_ts) * 1000.0
                             hybrid_text = self._build_hybrid_cloud_prompt(
                                 user_text=text,
                                 local_done=local_done,
@@ -2804,21 +3144,40 @@ class VoiceService:
                                 prof=prof,
                                 suppress_cloud_actions=True,
                             )
-                            if (bridge_failed or not full_reply.strip()) and gen == self._gen:
-                                # 云端不可达或无回复文本时，本地诚实播报真实执行结果，不静默不假成功
-                                fallback_cue = str(local_done.get("speak") or local_done.get("message") or "")
-                                if fallback_cue:
-                                    self._emit_bubble(
-                                        fallback_cue,
-                                        kind="command",
-                                        is_error=not bool(local_done.get("ok")),
-                                    )
-                                await self._deliver_local_cue(
-                                    cue_text=fallback_cue,
-                                    ok=bool(local_done.get("ok")),
-                                    skill_id=local_done.get("skill_id"),
-                                    gen=gen,
-                                    prof=prof,
+                            clean_cloud_reply = clean_for_tts(full_reply, self.strip_brackets)
+                            fallback_used = False
+                            spoken_ok = False
+                            if (bridge_failed or not clean_cloud_reply) and gen == self._gen:
+                                # 云端混合模式硬性要求：云端失败或无可朗读回复时，强制说出一句本地提示句，
+                                # 绝不降级成仅 beep 或静默，也不伪造成功。
+                                fallback_used = True
+                                ok_flag = bool(local_done.get("ok"))
+                                fallback_cue = str(local_done.get("speak") or local_done.get("message") or "").strip()
+                                if not fallback_cue:
+                                    target_lbl = str(local_done.get("target") or "").strip()
+                                    if ok_flag:
+                                        fallback_cue = f"已经帮你处理好{target_lbl}啦。" if target_lbl else "已经帮你完成啦。"
+                                    else:
+                                        fallback_cue = f"没能完成{target_lbl}的操作哦。" if target_lbl else "刚才的操作没有完成哦。"
+                                self._emit_bubble(
+                                    fallback_cue,
+                                    kind="command",
+                                    is_error=not ok_flag,
+                                )
+                                prof.cue_mode = "tts_fallback"
+                                t_c = time.perf_counter()
+                                cached_hit = await self.speak_brief(fallback_cue, parallel=False, gen=gen)
+                                prof.cue_ms = (time.perf_counter() - t_c) * 1000.0
+                                prof.cue_cached = cached_hit
+                                spoken_ok = bool(self.tts is not None)
+                                if not spoken_ok:
+                                    self.play_cue_beep("ok" if ok_flag else "error")
+                            elif clean_cloud_reply and gen == self._gen:
+                                spoken_ok = True
+                                self._emit_bubble(
+                                    full_reply.strip(),
+                                    kind="chat",
+                                    is_error=False,
                                 )
                             if prof.reaction_ms <= 0.0:
                                 prof.reaction_ms = (time.perf_counter() - prof.vad_end_ts) * 1000.0
@@ -2830,8 +3189,12 @@ class VoiceService:
                             )
                             return {
                                 **local_done,
+                                "mode": self.mode,
                                 "hybrid_cloud": True,
-                                "cloud_replied": bool(full_reply.strip()),
+                                "local_executed_before_cloud": True,
+                                "cloud_replied": bool(clean_cloud_reply) and not bridge_failed,
+                                "spoken_confirmation": spoken_ok,
+                                "fallback_local_cue": fallback_used,
                                 "reply": full_reply,
                                 "emotion": merged_emo,
                                 "action": None,
@@ -2855,6 +3218,9 @@ class VoiceService:
 
         # 2. 云端路径：附带近期未消费的本地操作记录，让小鱼儿知晓本地状态变化
         prof.path = "cloud"
+        if not self.player.is_playing and gen == self._gen:
+            self._set_state("thinking")
+        prof.cloud_start_ms = (time.perf_counter() - prof.vad_end_ts) * 1000.0
         outbound_text = text
         if self.event_feed is not None:
             ctx_prefix = self.event_feed.consume_context_prefix()
@@ -3064,6 +3430,29 @@ def build_bridge(cfg: Mapping[str, Any]) -> BridgeClient:
                         reply_timeout=float(b.get("reply_timeout", 90)))
 
 
+def build_deepseek(cfg: Mapping[str, Any]) -> DeepSeekClient:
+    ds = cfg.get("deepseek") if isinstance(cfg.get("deepseek"), Mapping) else {}
+    api_key = resolve_secret(ds, "api_key", "api_key_env", required=True, what="deepseek api key")
+    base_url = str(ds.get("base_url") or "https://api.deepseek.com/v1").strip().rstrip("/")
+    if not base_url.startswith(("http://", "https://")) or is_placeholder(base_url):
+        raise ConfigError("deepseek.base_url must be http:// or https://")
+    model = str(ds.get("model") or "deepseek-chat").strip() or "deepseek-chat"
+    persona_prompt = str(ds.get("persona_prompt") or "").strip()
+    timeout = float(ds.get("timeout", 30.0) or 30.0)
+    max_history = int(ds.get("max_history", 16) or 16)
+    use_proxy = bool(ds.get("use_system_proxy", False))
+    log.info("deepseek configured base_url=%s model=%s", base_url, model)
+    return DeepSeekClient(
+        base_url=base_url,
+        api_key=api_key,
+        model=model,
+        persona_prompt=persona_prompt,
+        timeout=timeout,
+        max_history=max_history,
+        use_proxy=use_proxy,
+    )
+
+
 def build_service(cfg: Mapping[str, Any], *, with_asr: bool = True,
                   backend: Optional[OutputBackend] = None,
                   config_path: Optional[str] = None) -> VoiceService:
@@ -3092,18 +3481,23 @@ def build_service(cfg: Mapping[str, Any], *, with_asr: bool = True,
             ),
             auto_approve_open_apps=skills_cfg.get("auto_approve_open_apps") or [],
             auto_approve_close_local=bool(skills_cfg.get("auto_approve_close_local", False)),
+            auto_approve_type_text=bool(skills_cfg.get("auto_approve_type_text", False)),
+            type_text_voice_consent=bool(skills_cfg.get("type_text_voice_consent", True)),
             auto_approve_apps=skills_cfg.get("auto_approve_apps") or [],
         )
     bi = cfg.get("barge_in", {})
     fp_cfg = cfg.get("fast_path") or {}
     mode = resolve_service_mode(cfg)
     bridge_client: Optional[BridgeClient] = None
+    deepseek_client: Optional[DeepSeekClient] = None
     if mode == "cloud":
         bridge_client = build_bridge(cfg)
+    elif mode == "deepseek":
+        deepseek_client = build_deepseek(cfg)
     else:
         log.info("service configured in local-only mode (bridge disabled; no cloud WS connection)")
     return VoiceService(
-        asr=asr, bridge=bridge_client, tts=tts, player=player, whitelist=wl, vad=vad,
+        asr=asr, bridge=bridge_client, deepseek=deepseek_client, tts=tts, player=player, whitelist=wl, vad=vad,
         mode=mode,
         splitter_cfg=cfg.get("splitter"), min_utterance_ms=float(cfg["vad"].get("min_utterance_ms", 300)),
         barge_in=bool(bi.get("enabled", True)),

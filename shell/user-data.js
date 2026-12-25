@@ -440,13 +440,23 @@ function saveWhitelistConfig(configPath, payload) {
 }
 
 function normalizeServiceMode(mode) {
-  return typeof mode === "string" && mode.trim().toLowerCase() === "cloud" ? "cloud" : "local";
+  if (typeof mode !== "string") {
+    return "local";
+  }
+  const val = mode.trim().toLowerCase();
+  if (val === "cloud" || val === "deepseek") {
+    return val;
+  }
+  return "local";
 }
 
 function resolveServiceMode(cfg) {
   const root = isPlainObject(cfg) ? cfg : {};
   const bridge = isPlainObject(root.bridge) ? root.bridge : {};
   const rawMode = typeof root.mode === "string" ? root.mode.trim().toLowerCase() : "";
+  if (rawMode === "deepseek") {
+    return "deepseek";
+  }
   if (rawMode === "local" || bridge.enabled === false) {
     return "local";
   }
@@ -468,6 +478,7 @@ function saveServiceMode(configPath, mode) {
 
 function extractWizardSettings(cfg, shellState) {
   const bridge = isPlainObject(cfg.bridge) ? cfg.bridge : {};
+  const deepseek = isPlainObject(cfg.deepseek) ? cfg.deepseek : {};
   const asr = isPlainObject(cfg.asr) ? cfg.asr : {};
   const provider = typeof asr.provider === "string" && asr.provider.trim() ? asr.provider.trim() : "openai_compatible";
   const openaiCfg = isPlainObject(asr.openai_compatible) ? asr.openai_compatible : {};
@@ -483,6 +494,13 @@ function extractWizardSettings(cfg, shellState) {
     bridgeEnabled: mode === "cloud",
     bridgeUrl: cleanVal(bridge.url),
     bridgeToken: cleanVal(bridge.token),
+    deepseekBaseUrl: cleanVal(deepseek.base_url) || "https://api.deepseek.com/v1",
+    deepseekApiKey: cleanVal(deepseek.api_key),
+    deepseekModel: cleanVal(deepseek.model) || "deepseek-chat",
+    deepseekPersonaPrompt:
+      typeof deepseek.persona_prompt === "string" && !isPlaceholder(deepseek.persona_prompt)
+        ? deepseek.persona_prompt.trim()
+        : "你是小鱼儿，主人贴心又活泼的桌面宠物助手。回复自然简短，适合语音朗读。",
     asrProvider: provider,
     asrApiKey:
       provider === "dashscope" ? cleanVal(dashCfg.api_key) : cleanVal(openaiCfg.api_key),
@@ -491,6 +509,10 @@ function extractWizardSettings(cfg, shellState) {
     gptSovitsDir: typeof sidecar.dir === "string" ? sidecar.dir.trim() : "",
     gptSovitsStartScript: typeof sidecar.start_script === "string" ? sidecar.start_script.trim() : "",
     autoStart: Boolean(shellState && shellState.autoStart),
+    scale:
+      shellState && typeof shellState.scale === "number" && Number.isFinite(shellState.scale)
+        ? shellState.scale
+        : 1.0,
   };
 }
 
@@ -503,6 +525,7 @@ function applyWizardSettings(configPath, input) {
 
   const patch = {
     bridge: {},
+    deepseek: {},
     asr: { provider },
     tts: {},
     gptsovits: {},
@@ -519,6 +542,18 @@ function applyWizardSettings(configPath, input) {
   }
   if (typeof data.bridgeToken === "string" && data.bridgeToken.trim()) {
     patch.bridge.token = data.bridgeToken.trim();
+  }
+  if (typeof data.deepseekBaseUrl === "string" && data.deepseekBaseUrl.trim()) {
+    patch.deepseek.base_url = data.deepseekBaseUrl.trim();
+  }
+  if (typeof data.deepseekApiKey === "string" && data.deepseekApiKey.trim()) {
+    patch.deepseek.api_key = data.deepseekApiKey.trim();
+  }
+  if (typeof data.deepseekModel === "string" && data.deepseekModel.trim()) {
+    patch.deepseek.model = data.deepseekModel.trim();
+  }
+  if (typeof data.deepseekPersonaPrompt === "string") {
+    patch.deepseek.persona_prompt = data.deepseekPersonaPrompt.trim();
   }
   if (typeof data.asrApiKey === "string" && data.asrApiKey.trim()) {
     if (provider === "dashscope") {
@@ -552,7 +587,7 @@ function applyWizardSettings(configPath, input) {
 
 /**
  * 判断是否需要弹出首次运行向导：
- * 当 bridge.url / bridge.token / ASR key 仍为占位符或为空，且用户未显式跳过时返回 true。
+ * 当 bridge.url / bridge.token / deepseek.api_key / ASR key 仍为占位符或为空，且用户未显式跳过时返回 true。
  */
 function needsFirstRunSetup(cfg, shellState) {
   if (shellState && shellState.setupDismissed) {
@@ -560,10 +595,14 @@ function needsFirstRunSetup(cfg, shellState) {
   }
   const mode = resolveServiceMode(cfg);
   const bridge = isPlainObject(cfg && cfg.bridge) ? cfg.bridge : {};
+  const deepseek = isPlainObject(cfg && cfg.deepseek) ? cfg.deepseek : {};
   const asr = isPlainObject(cfg && cfg.asr) ? cfg.asr : {};
   const provider = typeof asr.provider === "string" ? asr.provider.trim() : "openai_compatible";
 
   if (mode === "cloud" && (isPlaceholder(bridge.url) || isPlaceholder(bridge.token))) {
+    return true;
+  }
+  if (mode === "deepseek" && isPlaceholder(deepseek.api_key)) {
     return true;
   }
   if (provider === "openai_compatible") {

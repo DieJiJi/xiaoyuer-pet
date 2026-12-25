@@ -95,6 +95,46 @@ function readNullTerminatedUtf16(buf, offset, maxEnd) {
   return buf.slice(offset, pos).toString("utf16le").replace(/\0+$/, "");
 }
 
+let _gbkDecoder = null;
+function decodeAnsiBytes(slice) {
+  if (!slice || slice.length === 0) {
+    return "";
+  }
+  let isAscii = true;
+  for (let i = 0; i < slice.length; i += 1) {
+    if (slice[i] >= 0x80) {
+      isAscii = false;
+      break;
+    }
+  }
+  if (isAscii) {
+    return slice.toString("ascii");
+  }
+  // 中文 Windows 快捷方式的 LinkInfo/StringData ANSI 字段使用系统代码页（GBK/GB18030）
+  try {
+    if (!_gbkDecoder && typeof TextDecoder === "function") {
+      _gbkDecoder = new TextDecoder("gb18030", { fatal: false });
+    }
+    if (_gbkDecoder) {
+      const decoded = _gbkDecoder.decode(slice).replace(/\0+$/, "");
+      if (decoded && !decoded.includes("\uFFFD")) {
+        return decoded;
+      }
+    }
+  } catch (_err) {
+    // fallback below
+  }
+  try {
+    const utf8 = slice.toString("utf8").replace(/\0+$/, "");
+    if (utf8 && !utf8.includes("\uFFFD")) {
+      return utf8;
+    }
+  } catch (_err) {
+    // ignore
+  }
+  return "";
+}
+
 function readNullTerminatedAsciiOrUtf8(buf, offset, maxEnd) {
   const endLimit = Math.min(buf.length, typeof maxEnd === "number" ? maxEnd : buf.length);
   if (offset < 0 || offset >= endLimit) {
@@ -105,15 +145,7 @@ function readNullTerminatedAsciiOrUtf8(buf, offset, maxEnd) {
     pos += 1;
   }
   const slice = buf.slice(offset, pos);
-  // 仅当全部是纯 ASCII 时直接解码，避免 GBK/本地代码页被误当 UTF-8 产生乱码
-  let isAscii = true;
-  for (let i = 0; i < slice.length; i += 1) {
-    if (slice[i] >= 0x80) {
-      isAscii = false;
-      break;
-    }
-  }
-  return isAscii ? slice.toString("ascii") : "";
+  return decodeAnsiBytes(slice);
 }
 
 /**
@@ -222,13 +254,7 @@ function parseLnkBuffer(buf, lnkPath) {
     if (isUnicode) {
       return raw.toString("utf16le").replace(/\0+$/, "");
     }
-    // 非 Unicode 时仅在纯 ASCII 下返回，避免本地代码页乱码
-    for (let i = 0; i < raw.length; i += 1) {
-      if (raw[i] >= 0x80) {
-        return "";
-      }
-    }
-    return raw.toString("ascii").replace(/\0+$/, "");
+    return decodeAnsiBytes(raw).replace(/\0+$/, "");
   };
 
   if (hasName) readStringData();
@@ -708,6 +734,395 @@ async function scanInstalledShortcuts(options) {
   };
 }
 
+async function collectAppFilesAsync(rootDir, maxDepth, maxCount, deadlineMs) {
+  const found = [];
+  let dirErrors = 0;
+  const limitDepth = typeof maxDepth === "number" ? maxDepth : 4;
+  const limitCount = typeof maxCount === "number" && maxCount > 0 ? maxCount : DEFAULT_MAX_SHORTCUTS;
+
+  if (!rootDir) {
+    return { files: found, dirErrors };
+  }
+
+  let exists = false;
+  try {
+    exists = fs.existsSync(rootDir);
+  } catch (_err) {
+    return { files: found, dirErrors: 1 };
+  }
+  if (!exists) {
+    return { files: found, dirErrors };
+  }
+
+  const queue = [{ dir: rootDir, depth: 0 }];
+  let steps = 0;
+
+  while (queue.length > 0 && found.length < limitCount) {
+    if (deadlineMs && Date.now() >= deadlineMs) {
+      break;
+    }
+    const { dir: curDir, depth } = queue.shift();
+    if (depth > limitDepth) {
+      continue;
+    }
+    let entries;
+    try {
+      entries = await fs.promises.readdir(curDir, { withFileTypes: true });
+    } catch (_err) {
+      dirErrors += 1;
+      continue;
+    }
+    for (const entry of entries) {
+      if (found.length >= limitCount) {
+        break;
+      }
+      const fullPath = path.join(curDir, entry.name);
+      try {
+        if (entry.isDirectory()) {
+          if (!entry.isSymbolicLink()) {
+            queue.push({ dir: fullPath, depth: depth + 1 });
+          }
+        } else if (entry.isFile()) {
+          const lower = entry.name.toLowerCase();
+          if (lower.endsWith(".exe") || lower.endsWith(".lnk")) {
+            found.push(fullPath);
+          }
+        }
+      } catch (_err) {
+        dirErrors += 1;
+      }
+    }
+    steps += 1;
+    if (steps % 10 === 0) {
+      await yieldToEventLoop();
+    }
+  }
+  return { files: found, dirErrors };
+}
+
+function cleanExeDisplayName(exeFilePath) {
+  const base = path.win32.basename(exeFilePath, path.win32.extname(exeFilePath));
+  return base.replace(/\s+/g, " ").trim();
+}
+
+function classifyRejectedExe(exePath, options) {
+  const opts = options || {};
+  const checkExists = opts.checkExists !== false;
+  if (typeof exePath !== "string" || !exePath.trim()) {
+    return "empty_path";
+  }
+  const trimmed = exePath.trim();
+  if (FORBIDDEN_PATH_CHARS_RE.test(trimmed)) {
+    return "forbidden_chars";
+  }
+  if (trimmed.startsWith("\\\\")) {
+    return "unc_path";
+  }
+  if (!path.win32.isAbsolute(trimmed) && !path.isAbsolute(trimmed)) {
+    return "not_absolute";
+  }
+  const base = path.win32.basename(trimmed).toLowerCase();
+  if (!base.endsWith(".exe")) {
+    return "not_exe";
+  }
+  if (DENY_EXE_NAMES.has(base)) {
+    return "dangerous_exe";
+  }
+  if (opts.filterAuxiliary !== false && FILTER_EXE_RE.test(base)) {
+    return "auxiliary_exe";
+  }
+  if (checkExists) {
+    try {
+      if (!fs.statSync(trimmed).isFile()) {
+        return "not_found";
+      }
+    } catch (_err) {
+      return "not_found";
+    }
+  }
+  return null;
+}
+
+/**
+ * 浏览任意文件夹批量扫描 .exe 和 .lnk，去重并过滤危险程序与卸载/更新/安装辅助项。
+ */
+async function scanFolderForApps(folderPath, options) {
+  const opts = options || {};
+  if (typeof folderPath !== "string" || !folderPath.trim()) {
+    return {
+      ok: false,
+      error: "文件夹路径为空",
+      items: [],
+      scannedCount: 0,
+      skippedDangerousCount: 0,
+      errorCount: 0,
+      timedOut: false,
+    };
+  }
+  const resolvedRoot = path.resolve(folderPath.trim());
+  const readLink =
+    typeof opts.readShortcutLink === "function"
+      ? opts.readShortcutLink
+      : readShortcutLinkSafe;
+  const checkExists = opts.checkExists !== false;
+  const maxDepth = typeof opts.maxDepth === "number" ? opts.maxDepth : 4;
+  const maxFiles = typeof opts.maxFiles === "number" && opts.maxFiles > 0 ? Math.floor(opts.maxFiles) : DEFAULT_MAX_SHORTCUTS;
+  const chunkSize = typeof opts.chunkSize === "number" && opts.chunkSize > 0 ? Math.floor(opts.chunkSize) : DEFAULT_CHUNK_SIZE;
+  const itemTimeoutMs = typeof opts.itemTimeoutMs === "number" && opts.itemTimeoutMs > 0 ? opts.itemTimeoutMs : DEFAULT_ITEM_TIMEOUT_MS;
+  const totalTimeoutMs = typeof opts.totalTimeoutMs === "number" && opts.totalTimeoutMs > 0 ? opts.totalTimeoutMs : DEFAULT_TOTAL_TIMEOUT_MS;
+
+  const deadlineMs = Date.now() + totalTimeoutMs;
+  const { files, dirErrors } = await collectAppFilesAsync(resolvedRoot, maxDepth, maxFiles, deadlineMs);
+
+  const byExePath = new Map();
+  let scannedCount = 0;
+  let skippedDangerousCount = 0;
+  let errorCount = dirErrors;
+  let timedOut = Date.now() >= deadlineMs;
+
+  for (let i = 0; i < files.length; i += chunkSize) {
+    if (Date.now() >= deadlineMs) {
+      timedOut = true;
+      break;
+    }
+    const chunk = files.slice(i, i + chunkSize);
+    for (const filePath of chunk) {
+      if (Date.now() >= deadlineMs) {
+        timedOut = true;
+        break;
+      }
+      scannedCount += 1;
+      const lower = filePath.toLowerCase();
+      let target = "";
+      let displayName = "";
+      let source = "folder_exe";
+      let shortcutPath = "";
+
+      if (lower.endsWith(".lnk")) {
+        source = "folder_lnk";
+        shortcutPath = filePath;
+        displayName = cleanShortcutDisplayName(filePath);
+        if (isFilteredShortcutName(displayName)) {
+          continue;
+        }
+        try {
+          const rawRes = readLink(filePath);
+          const linkInfo =
+            rawRes && typeof rawRes.then === "function"
+              ? await withTimeout(rawRes, itemTimeoutMs, "shortcut parse timeout")
+              : rawRes;
+          target = linkInfo && typeof linkInfo.target === "string" ? linkInfo.target.trim() : "";
+        } catch (_err) {
+          errorCount += 1;
+          continue;
+        }
+      } else if (lower.endsWith(".exe")) {
+        target = filePath;
+        displayName = cleanExeDisplayName(filePath);
+        if (isFilteredShortcutName(displayName)) {
+          continue;
+        }
+      } else {
+        continue;
+      }
+
+      if (!target) {
+        continue;
+      }
+      const rejectReason = classifyRejectedExe(target, { checkExists, filterAuxiliary: true });
+      if (rejectReason) {
+        if (rejectReason === "dangerous_exe") {
+          skippedDangerousCount += 1;
+        }
+        continue;
+      }
+      const exeKey = normalizeExePath(target);
+      if (!byExePath.has(exeKey)) {
+        byExePath.set(exeKey, {
+          name: displayName || cleanExeDisplayName(target),
+          path: target,
+          exeName: path.win32.basename(target),
+          source,
+          shortcutPath,
+          icon: "",
+        });
+      }
+    }
+    await yieldToEventLoop();
+  }
+
+  const items = Array.from(byExePath.values()).sort((a, b) =>
+    a.name.localeCompare(b.name, "zh-CN")
+  );
+  return {
+    ok: true,
+    folder: resolvedRoot,
+    items,
+    scannedCount,
+    skippedDangerousCount,
+    errorCount,
+    timedOut,
+  };
+}
+
+/**
+ * 当 Windows 文件选择器自动解引用 .lnk 并直接返回目标 .exe 路径时，
+ * 快速反查桌面/开始菜单中的快捷方式，还原用户看到的快捷方式名称（例如“夸克网盘”）。
+ */
+async function lookupShortcutNamesByExe(exeKeysSet, options) {
+  const result = new Map();
+  if (!exeKeysSet || exeKeysSet.size === 0) {
+    return result;
+  }
+  const opts = options || {};
+  const roots = Array.isArray(opts.shortcutRoots)
+    ? opts.shortcutRoots
+    : getDefaultScanRoots(opts.electronApp);
+  const readLink =
+    typeof opts.readShortcutLink === "function"
+      ? opts.readShortcutLink
+      : readShortcutLinkSafe;
+  const deadlineMs = Date.now() + 2500;
+
+  for (const root of roots) {
+    if (Date.now() >= deadlineMs || result.size >= exeKeysSet.size) {
+      break;
+    }
+    if (!root || !root.dir) {
+      continue;
+    }
+    const { files } = await collectLnkFilesAsync(root.dir, 3, 400, deadlineMs);
+    for (const lnkPath of files) {
+      if (Date.now() >= deadlineMs || result.size >= exeKeysSet.size) {
+        break;
+      }
+      const displayName = cleanShortcutDisplayName(lnkPath);
+      if (!displayName || isFilteredShortcutName(displayName)) {
+        continue;
+      }
+      try {
+        const rawRes = readLink(lnkPath);
+        const linkInfo = rawRes && typeof rawRes.then === "function" ? await rawRes : rawRes;
+        const target = linkInfo && typeof linkInfo.target === "string" ? linkInfo.target.trim() : "";
+        if (!target) {
+          continue;
+        }
+        const key = normalizeExePath(target);
+        if (exeKeysSet.has(key) && !result.has(key)) {
+          result.set(key, { name: displayName, shortcutPath: lnkPath });
+        }
+      } catch (_err) {
+        // ignore single broken shortcut
+      }
+    }
+  }
+  return result;
+}
+
+/**
+ * 解析文件选择器选中的一个或多个 .exe / .lnk 文件，去重并拦截危险程序。
+ * 若传入的是被 Windows 文件选择器自动解引用后的 .exe，且开启 resolveShortcutNames，
+ * 会反查桌面/开始菜单快捷方式还原友好名称（如“夸克网盘”）。
+ */
+async function resolvePickedAppFiles(filePaths, options) {
+  const opts = options || {};
+  const list = Array.isArray(filePaths) ? filePaths : [];
+  const readLink =
+    typeof opts.readShortcutLink === "function"
+      ? opts.readShortcutLink
+      : readShortcutLinkSafe;
+  const checkExists = opts.checkExists !== false;
+  const resolveShortcutNames = Boolean(opts.resolveShortcutNames);
+
+  const byExePath = new Map();
+  const rejected = [];
+  const exeKeysNeedingNameLookup = new Set();
+
+  for (const rawPath of list) {
+    if (typeof rawPath !== "string" || !rawPath.trim()) {
+      continue;
+    }
+    const filePath = rawPath.trim();
+    const lower = filePath.toLowerCase();
+    let target = "";
+    let displayName = "";
+    let source = "picker_exe";
+    let shortcutPath = "";
+
+    if (lower.endsWith(".lnk")) {
+      source = "picker_lnk";
+      shortcutPath = filePath;
+      displayName = cleanShortcutDisplayName(filePath);
+      try {
+        const rawRes = readLink(filePath);
+        const linkInfo = rawRes && typeof rawRes.then === "function" ? await rawRes : rawRes;
+        target = linkInfo && typeof linkInfo.target === "string" ? linkInfo.target.trim() : "";
+      } catch (err) {
+        rejected.push({ path: filePath, reason: "invalid_lnk", detail: err ? err.message : "" });
+        continue;
+      }
+    } else if (lower.endsWith(".exe")) {
+      target = filePath;
+      displayName = cleanExeDisplayName(filePath);
+    } else {
+      rejected.push({ path: filePath, reason: "unsupported_extension" });
+      continue;
+    }
+
+    if (!target) {
+      rejected.push({ path: filePath, reason: "empty_target" });
+      continue;
+    }
+
+    // 文件选择器由用户显式挑选：强制拦截危险程序与非法路径，不误伤用户手动选择的工具 exe
+    const rejectReason = classifyRejectedExe(target, { checkExists, filterAuxiliary: false });
+    if (rejectReason) {
+      rejected.push({ path: target, reason: rejectReason });
+      continue;
+    }
+
+    const exeKey = normalizeExePath(target);
+    const prev = byExePath.get(exeKey);
+    if (!prev || (prev.source !== "picker_lnk" && source === "picker_lnk")) {
+      byExePath.set(exeKey, {
+        name: displayName || cleanExeDisplayName(target),
+        path: target,
+        exeName: path.win32.basename(target),
+        source,
+        shortcutPath,
+        icon: "",
+      });
+      if (source === "picker_exe" && resolveShortcutNames) {
+        exeKeysNeedingNameLookup.add(exeKey);
+      } else {
+        exeKeysNeedingNameLookup.delete(exeKey);
+      }
+    }
+  }
+
+  if (resolveShortcutNames && exeKeysNeedingNameLookup.size > 0) {
+    try {
+      const matched = await lookupShortcutNamesByExe(exeKeysNeedingNameLookup, opts);
+      for (const [exeKey, info] of matched.entries()) {
+        const item = byExePath.get(exeKey);
+        if (item && info && info.name) {
+          item.name = info.name;
+          item.shortcutPath = info.shortcutPath || item.shortcutPath;
+          item.source = "picker_lnk_resolved";
+        }
+      }
+    } catch (_err) {
+      // 反查失败不影响正常添加
+    }
+  }
+
+  return {
+    ok: true,
+    items: Array.from(byExePath.values()),
+    rejected,
+  };
+}
+
 module.exports = {
   DENY_EXE_NAMES,
   parseLnkBuffer,
@@ -716,6 +1131,9 @@ module.exports = {
   isSafeExeTarget,
   isFilteredShortcutName,
   cleanShortcutDisplayName,
+  cleanExeDisplayName,
   getDefaultScanRoots,
   scanInstalledShortcuts,
+  scanFolderForApps,
+  resolvePickedAppFiles,
 };

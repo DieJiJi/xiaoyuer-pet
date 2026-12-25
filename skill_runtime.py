@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import dataclasses
 import hashlib
 import importlib.util
@@ -27,7 +28,9 @@ import logging
 import os
 import re
 import shutil
+import sys
 import time
+import unicodedata
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
@@ -131,6 +134,157 @@ class RegisteredSkill:
     accepts_context: bool = False
 
 
+class _RuntimeGUITHREADINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", ctypes.c_uint32),
+        ("flags", ctypes.c_uint32),
+        ("hwndActive", ctypes.c_void_p),
+        ("hwndFocus", ctypes.c_void_p),
+        ("hwndCapture", ctypes.c_void_p),
+        ("hwndMenuOwner", ctypes.c_void_p),
+        ("hwndMoveSize", ctypes.c_void_p),
+        ("hwndCaret", ctypes.c_void_p),
+        ("rcCaret_left", ctypes.c_long),
+        ("rcCaret_top", ctypes.c_long),
+        ("rcCaret_right", ctypes.c_long),
+        ("rcCaret_bottom", ctypes.c_long),
+    ]
+
+
+def _default_capture_external_foreground_window() -> Optional[dict[str, Any]]:
+    """纯标准库 ctypes 捕获当前非桌宠的前台窗口及精确焦点控件快照（hwnd/pid/tid/focus_hwnd/caret/UIA）。"""
+    import ctypes
+    from ctypes import wintypes
+    import sys
+
+    if sys.platform != "win32":
+        return None
+    try:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        hwnd = int(user32.GetForegroundWindow() or 0)
+        if not hwnd:
+            return None
+        pid_dw = wintypes.DWORD(0)
+        tid = int(user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid_dw)) or 0)
+        pid = int(pid_dw.value)
+
+        title_len = int(user32.GetWindowTextLengthW(hwnd) or 0)
+        title_buf = ctypes.create_unicode_buffer(max(1, title_len + 1))
+        if title_len > 0:
+            user32.GetWindowTextW(hwnd, title_buf, len(title_buf))
+        title = title_buf.value
+
+        cls_buf = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(hwnd, cls_buf, len(cls_buf))
+        class_name = cls_buf.value
+
+        exe_name = ""
+        if pid > 0:
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+            kernel32.QueryFullProcessImageNameW.argtypes = [
+                wintypes.HANDLE,
+                wintypes.DWORD,
+                wintypes.LPWSTR,
+                ctypes.POINTER(wintypes.DWORD),
+            ]
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            handle = kernel32.OpenProcess(0x1000, False, pid)
+            if handle:
+                try:
+                    n = wintypes.DWORD(1024)
+                    pbuf = ctypes.create_unicode_buffer(n.value)
+                    if kernel32.QueryFullProcessImageNameW(handle, 0, pbuf, ctypes.byref(n)):
+                        exe_name = os.path.basename(pbuf.value)
+                finally:
+                    kernel32.CloseHandle(handle)
+
+        # 过滤桌宠自身覆盖层/设置窗口，避免把桌宠自己记成外部目标窗口
+        low_title = title.casefold()
+        low_exe = exe_name.casefold()
+        if (
+            "小鱼儿桌宠" in title
+            or "xiaoyuerpet" in low_title
+            or low_exe in ("xiaoyuerpet.exe", "小鱼儿桌宠.exe")
+        ):
+            return None
+
+        focus_hwnd = 0
+        caret_hwnd = 0
+        caret_rect: Optional[list[int]] = None
+        if tid > 0:
+            gti = _RuntimeGUITHREADINFO()
+            gti.cbSize = ctypes.sizeof(_RuntimeGUITHREADINFO)
+            if user32.GetGUIThreadInfo(tid, ctypes.byref(gti)):
+                focus_hwnd = int(gti.hwndFocus or 0)
+                caret_hwnd = int(gti.hwndCaret or 0)
+                if caret_hwnd and (
+                    gti.rcCaret_right > gti.rcCaret_left or gti.rcCaret_bottom > gti.rcCaret_top
+                ):
+                    pt1 = wintypes.POINT(gti.rcCaret_left, gti.rcCaret_top)
+                    pt2 = wintypes.POINT(gti.rcCaret_right, gti.rcCaret_bottom)
+                    if user32.ClientToScreen(caret_hwnd, ctypes.byref(pt1)) and user32.ClientToScreen(
+                        caret_hwnd, ctypes.byref(pt2)
+                    ):
+                        caret_rect = [int(pt1.x), int(pt1.y), int(pt2.x), int(pt2.y)]
+
+        snap: dict[str, Any] = {
+            "hwnd": hwnd,
+            "pid": pid,
+            "tid": tid,
+            "title": title,
+            "class_name": class_name,
+            "exe_name": exe_name,
+            "focus_hwnd": focus_hwnd,
+            "caret_hwnd": caret_hwnd,
+            "caret_rect": caret_rect,
+            "captured_at": time.time(),
+        }
+
+        # 尝试补充 UIA 当前焦点控件信息（用于 Electron/Chromium 精确还原输入框）
+        try:
+            tt_mod = sys.modules.get("xiaoyuer_skill_type_text")
+            if tt_mod is None:
+                tt_path = os.path.join(default_skills_dir(), "type_text", "handler.py")
+                if os.path.isfile(tt_path):
+                    spec = importlib.util.spec_from_file_location("xiaoyuer_skill_type_text", tt_path)
+                    if spec is not None and spec.loader is not None:
+                        tt_mod = importlib.util.module_from_spec(spec)
+                        sys.modules["xiaoyuer_skill_type_text"] = tt_mod
+                        spec.loader.exec_module(tt_mod)
+            inspect_fn = getattr(tt_mod, "inspect_focused_element_uia", None) if tt_mod is not None else None
+            if callable(inspect_fn):
+                uia = inspect_fn()
+                if getattr(uia, "available", False) and (
+                    int(getattr(uia, "pid", 0) or 0) <= 0 or int(getattr(uia, "pid", 0) or 0) == pid
+                ):
+                    snap["uia_control_type"] = int(getattr(uia, "control_type", 0) or 0)
+                    snap["uia_control_type_name"] = str(getattr(uia, "control_type_name", "") or "")
+                    snap["uia_name"] = str(getattr(uia, "name", "") or "")
+                    snap["uia_automation_id"] = str(getattr(uia, "automation_id", "") or "")
+                    snap["uia_class_name"] = str(getattr(uia, "class_name", "") or "")
+                    brect = getattr(uia, "bounding_rect", None)
+                    snap["uia_rect"] = list(brect) if brect else None
+                    snap["uia_has_keyboard_focus"] = bool(getattr(uia, "has_keyboard_focus", False))
+        except Exception:
+            pass
+
+        return snap
+    except Exception:
+        return None
+
+
+def _norm_app_key(name: Any) -> str:
+    """与 whitelist.normalize_name 对齐的归一化键：NFKC + casefold + 去空白。"""
+    if not isinstance(name, str):
+        return ""
+    s = unicodedata.normalize("NFKC", name).casefold()
+    return "".join(s.split())
+
+
 @dataclass(slots=True)
 class SkillContext:
     """传递给技能 handler.py 的受控本地上下文（绝不含本地敏感配置或密钥）。"""
@@ -139,6 +293,8 @@ class SkillContext:
     whitelist: Any = None
     trigger_motion: Optional[Callable[..., Any]] = None
     key_sender: Optional[Callable[[int, int], bool]] = None
+    text_typer: Optional[Callable[..., Any]] = None
+    target_window: Optional[dict[str, Any]] = None
     source: str = "local"
 
 
@@ -279,7 +435,12 @@ def load_python_handler(handler_path: str, skill_id: str) -> tuple[Callable[...,
     if spec is None or spec.loader is None:
         raise ImportError(f"cannot create module spec for {handler_path}")
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    sys.modules[mod_name] = module
+    try:
+        spec.loader.exec_module(module)
+    except Exception:
+        sys.modules.pop(mod_name, None)
+        raise
     run_fn = getattr(module, "run", None)
     if not callable(run_fn):
         raise AttributeError("handler.py must define a callable run(args) function")
@@ -384,6 +545,13 @@ def _build_confirm_summary(manifest: SkillManifest, args: Mapping[str, Any]) -> 
         return f"打开白名单应用：{args['name'].strip()}"
     if manifest.id == "close_app" and isinstance(args.get("name"), str) and args["name"].strip():
         return f"关闭白名单应用：{args['name'].strip()}"
+    if manifest.id == "type_text":
+        raw_text = str(args.get("text") or "").strip()
+        preview = truncate_bytes(redact_text(raw_text), 80) if raw_text else "（空）"
+        app_name = str(args.get("app") or "").strip()
+        if app_name:
+            return f"向 {app_name} 输入文字：「{preview}」"
+        return f"向当前聚焦窗口输入文字：「{preview}」"
     if args:
         compact = ", ".join(f"{k}={v}" for k, v in list(args.items())[:4])
         return f"{manifest.name}（{truncate_bytes(redact_text(compact), 120)}）"
@@ -461,22 +629,30 @@ class SkillDispatcher:
         whitelist: Any = None,
         trigger_motion: Optional[Callable[..., Any]] = None,
         key_sender: Optional[Callable[[int, int], bool]] = None,
+        text_typer: Optional[Callable[..., Any]] = None,
         confirm_callback: Optional[ConfirmCallback] = None,
         confirm_timeout_sec: float = DEFAULT_CONFIRM_TIMEOUT_SEC,
         auto_approve_open_local: bool = False,
         auto_approve_open_apps: Optional[list[str] | tuple[str, ...] | set[str]] = None,
         auto_approve_close_local: bool = False,
+        auto_approve_type_text: bool = False,
+        type_text_voice_consent: bool = True,
         auto_approve_local_whitelist: bool = False,
         auto_approve_apps: Optional[list[str] | tuple[str, ...] | set[str]] = None,
         on_remember_open_app: Optional[Callable[[str], Any]] = None,
+        on_remember_type_text: Optional[Callable[[], Any]] = None,
+        foreground_capture: Optional[Callable[[], Optional[dict[str, Any]]]] = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.registry = registry
         self.whitelist = whitelist
         self.trigger_motion = trigger_motion
         self.key_sender = key_sender
+        self.text_typer = text_typer
         self.confirm_callback = confirm_callback
         self.confirm_timeout_sec = max(1.0, float(confirm_timeout_sec))
+        self.foreground_capture = foreground_capture
+        self._last_external_window: Optional[dict[str, Any]] = None
         # 拆分 open vs close 自动审批策略：
         # - open_app：支持按应用记住允许（auto_approve_open_apps）及本地全局开关（auto_approve_open_local），
         #   兼容旧配置 auto_approve_local_whitelist / auto_approve_apps（仅作用于 open_app）。
@@ -494,13 +670,17 @@ class SkillDispatcher:
                 if not isinstance(item, str):
                     continue
                 name = item.strip()
-                if name and name.casefold() not in seen_cf:
-                    seen_cf.add(name.casefold())
+                norm_k = _norm_app_key(name)
+                if norm_k and norm_k not in seen_cf:
+                    seen_cf.add(norm_k)
                     merged_open_apps.append(name)
         self.auto_approve_open_app_names: list[str] = merged_open_apps
         self.auto_approve_open_apps: set[str] = set(seen_cf)
         self.auto_approve_apps: set[str] = self.auto_approve_open_apps
+        self.auto_approve_type_text: bool = bool(auto_approve_type_text)
+        self.type_text_voice_consent: bool = bool(type_text_voice_consent)
         self.on_remember_open_app = on_remember_open_app
+        self.on_remember_type_text = on_remember_type_text
         self.clock = clock
         self._last_run: dict[str, float] = {}
         self.audit_entries: list[dict[str, Any]] = []
@@ -514,7 +694,9 @@ class SkillDispatcher:
             entry = self.whitelist.resolve(canonical)
             if entry is not None:
                 canonical = entry.name
-        key = canonical.casefold()
+        key = _norm_app_key(canonical)
+        if not key:
+            return False
         added = key not in self.auto_approve_open_apps
         if added:
             self.auto_approve_open_apps.add(key)
@@ -533,13 +715,46 @@ class SkillDispatcher:
         for item in apps or ():
             if isinstance(item, str) and item.strip():
                 nm = item.strip()
-                cf = nm.casefold()
-                if cf not in seen:
-                    seen.add(cf)
+                norm_k = _norm_app_key(nm)
+                if norm_k and norm_k not in seen:
+                    seen.add(norm_k)
                     names.append(nm)
         self.auto_approve_open_app_names = names
         self.auto_approve_open_apps = seen
         self.auto_approve_apps = self.auto_approve_open_apps
+
+    def remember_type_text(self) -> bool:
+        """记住允许以后直接输入文字（用于用户本地/菜单发起的 type_text，持久化到配置）。"""
+        was_enabled = self.auto_approve_type_text
+        self.auto_approve_type_text = True
+        if self.on_remember_type_text is not None:
+            try:
+                self.on_remember_type_text()
+            except Exception as exc:
+                log.warning("on_remember_type_text callback failed: %s", exc)
+        return not was_enabled
+
+    def set_auto_approve_type_text(self, enabled: bool) -> None:
+        """热重载或同步允许直接输入文字的记住状态。"""
+        self.auto_approve_type_text = bool(enabled)
+
+    def _can_auto_approve_type_text(self, skill_id: str, source: str) -> Optional[str]:
+        """
+        type_text 自动放行策略：
+        - cloud 来源永远必须确认；
+        - 已记住允许（auto_approve_type_text=True）时，local_fastpath / menu 均免确认；
+        - 用户亲自语音下达打字指令（source == 'local_fastpath' 且 type_text_voice_consent=True）时，
+          用户语音指令本身即代表同意，直接放行并记审计日志。
+        """
+        if skill_id != "type_text":
+            return None
+        if source not in ("local_fastpath", "menu"):
+            return None
+        if self.auto_approve_type_text:
+            return "auto_approve_type_text"
+        if source == "local_fastpath" and self.type_text_voice_consent:
+            return "voice_command_consent"
+        return None
 
     def _resolve_whitelist_entry(self, args: Mapping[str, Any]) -> Any:
         if self.whitelist is None or not hasattr(self.whitelist, "resolve"):
@@ -568,12 +783,58 @@ class SkillDispatcher:
             return True
         if self.auto_approve_open_apps:
             candidates = {
-                entry.name.strip().casefold(),
-                raw_name.strip().casefold(),
+                _norm_app_key(entry.name),
+                _norm_app_key(raw_name),
             }
+            candidates.discard("")
             if candidates & self.auto_approve_open_apps:
                 return True
         return False
+
+    def capture_foreground_window(self) -> Optional[dict[str, Any]]:
+        """记录桌宠交互/ASR 前的最后一个非桌宠前台窗口与焦点控件，用于粘贴前精确恢复焦点。"""
+        cap = self.foreground_capture
+        if cap is None:
+            cap = _default_capture_external_foreground_window
+        try:
+            snap = cap()
+        except Exception as exc:
+            log.debug("foreground capture failed: %s", exc)
+            return dict(self._last_external_window) if isinstance(self._last_external_window, Mapping) else None
+        if isinstance(snap, Mapping) and int(snap.get("hwnd") or 0) > 0:
+            merged = dict(snap)
+            prev = self._last_external_window
+            # 同窗口二次捕获时，若新快照暂缺控件级焦点线索（如确认弹层瞬间失焦），保留 ASR 前记住的精确控件信息
+            if isinstance(prev, Mapping) and int(prev.get("hwnd") or 0) == int(merged.get("hwnd") or 0):
+                for key in (
+                    "focus_hwnd",
+                    "caret_hwnd",
+                    "caret_rect",
+                    "uia_control_type",
+                    "uia_control_type_name",
+                    "uia_name",
+                    "uia_automation_id",
+                    "uia_class_name",
+                    "uia_rect",
+                    "uia_has_keyboard_focus",
+                ):
+                    if not merged.get(key) and prev.get(key):
+                        merged[key] = prev[key]
+            self._last_external_window = merged
+            log.info(
+                "captured external focus: hwnd=%s exe=%s focus_hwnd=%s caret_hwnd=%s uia=%s/%s",
+                merged.get("hwnd"),
+                merged.get("exe_name"),
+                merged.get("focus_hwnd"),
+                merged.get("caret_hwnd"),
+                merged.get("uia_control_type_name"),
+                merged.get("uia_automation_id") or merged.get("uia_name"),
+            )
+            return dict(merged)
+        return dict(self._last_external_window) if isinstance(self._last_external_window, Mapping) else None
+
+    def get_last_external_window(self) -> Optional[dict[str, Any]]:
+        return dict(self._last_external_window) if isinstance(self._last_external_window, Mapping) else None
 
     def _record_audit(
         self,
@@ -684,8 +945,19 @@ class SkillDispatcher:
                     )
                 return res
 
+        # 在进入敏感技能确认弹窗前，立即捕获当前外部前台窗口（防止桌宠弹窗/点击抢走焦点后丢失目标）
+        pre_confirm_window: Optional[dict[str, Any]] = None
+        if sid == "type_text" or manifest.tier == "sensitive":
+            pre_confirm_window = self.capture_foreground_window()
+
         # 权限门控：仅 sensitive 需要桌面/语音确认；expression 与 read_only 自动放行
-        # 例外：用户通过本地语音或菜单发起的 open_app 若命中“以后直接打开”记住列表或显式开关则直接放行并记审计日志
+        # 例外：
+        # 1) 用户通过本地语音或菜单发起的 open_app 若命中“以后直接打开”记住列表或显式开关则直接放行；
+        # 2) 用户通过本地语音发起的 type_text（语音指令本身即同意）或已记住“以后直接输入文字”的 type_text 直接放行；
+        #    cloud 来源的敏感技能与 close_app 始终强制确认。
+        type_text_bypass_policy = (
+            self._can_auto_approve_type_text(sid, source) if manifest.tier == "sensitive" else None
+        )
         if manifest.tier == "sensitive" and self._can_auto_approve_local_whitelist(sid, norm_args, source):
             audit_log.info(
                 "skill_confirm_bypassed call_id=%s skill=%s source=%s target=%r policy=auto_approve_open_local",
@@ -693,6 +965,14 @@ class SkillDispatcher:
                 sid,
                 source,
                 norm_args.get("name"),
+            )
+        elif manifest.tier == "sensitive" and type_text_bypass_policy is not None:
+            audit_log.info(
+                "skill_confirm_bypassed call_id=%s skill=%s source=%s policy=%s",
+                cid,
+                sid,
+                source,
+                type_text_bypass_policy,
             )
         elif manifest.tier == "sensitive":
             if self.confirm_callback is None:
@@ -717,13 +997,17 @@ class SkillDispatcher:
                 and source in ("local_fastpath", "menu")
                 and resolved_entry is not None
             )
+            can_remember_type_text = (
+                sid == "type_text"
+                and source in ("local_fastpath", "menu")
+            )
             req_info = {
                 "call_id": cid,
                 "skill_id": sid,
                 "skill_name": manifest.name,
                 "tier": manifest.tier,
                 "source": source,
-                "can_remember": can_remember_open,
+                "can_remember": can_remember_open or can_remember_type_text,
                 "target_app": resolved_entry.name if resolved_entry is not None else "",
                 "summary": _build_confirm_summary(manifest, norm_args),
                 "reason": redact_text(str(reason or "")),
@@ -785,13 +1069,24 @@ class SkillDispatcher:
                     source,
                     resolved_entry.name,
                 )
+            elif remember_requested and can_remember_type_text:
+                self.remember_type_text()
+                audit_log.info(
+                    "skill_type_text_remembered call_id=%s skill=%s source=%s",
+                    cid,
+                    sid,
+                    source,
+                )
 
         # 执行技能处理器（带超时与异常兜底）
+        target_win = pre_confirm_window or self.get_last_external_window()
         ctx = SkillContext(
             skill_id=sid,
             whitelist=self.whitelist,
             trigger_motion=self.trigger_motion,
             key_sender=self.key_sender,
+            text_typer=self.text_typer,
+            target_window=target_win,
             source=source,
         )
         timeout_sec = manifest.timeout_ms / 1000.0

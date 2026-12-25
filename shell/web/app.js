@@ -72,6 +72,8 @@
           onTransition(decision) {
             petContainer.setAttribute("data-anim-state", decision.state);
             petContainer.setAttribute("data-render-mode", decision.fallback);
+            petContainer.setAttribute("data-motion-disabled", String(Boolean(decision.motionDisabled)));
+            petContainer.setAttribute("data-motion-mode", decision.motionMode || "auto");
             if (typeof renderer.applyMotionDecision === "function") {
               renderer.applyMotionDecision(decision);
             }
@@ -194,8 +196,11 @@
     }
     if (skillConfirmSummary) {
       const baseSummary = req.summary || "该操作属于敏感权限，需要你的确认后才会执行。";
+      const isTypeText = req.skill_id === "type_text";
       const voiceTip = canRemember
-        ? "（可点击【允许】或说“确认”/“以后直接打开”/“取消”）"
+        ? isTypeText
+          ? "（可点击【允许】或说“确认”/“以后直接输入”/“取消”）"
+          : "（可点击【允许】或说“确认”/“以后直接打开”/“取消”）"
         : "（可点击【允许】或直接说“确认”/“取消”）";
       skillConfirmSummary.textContent = `${baseSummary}${voiceTip}`;
     }
@@ -212,6 +217,13 @@
       chkSkillRemember.checked = false;
     }
     if (skillConfirmRememberWrap) {
+      const rememberSpan = skillConfirmRememberWrap.querySelector("span");
+      if (rememberSpan) {
+        rememberSpan.textContent =
+          req.skill_id === "type_text"
+            ? "以后直接输入文字（不再询问）"
+            : "以后直接打开（不再询问）";
+      }
       skillConfirmRememberWrap.classList.toggle("hidden", !canRemember);
     }
 
@@ -290,19 +302,32 @@
   let activeMenuScaleSlider = null;
   let activeMenuScaleValue = null;
   let isSliderResizing = false;
+  let isSliderPointerActive = false;
   let sliderResizeResetTimer = null;
+  let sliderCommitTimer = null;
   let scaleRafId = null;
   let pendingHostScale = null;
+  let manualMotionLoop = false;
 
-  function markSliderResizing() {
+  function clearSliderCommitTimer() {
+    if (sliderCommitTimer !== null) {
+      clearTimeout(sliderCommitTimer);
+      sliderCommitTimer = null;
+    }
+  }
+
+  function markSliderResizing(holdMs) {
     isSliderResizing = true;
     if (sliderResizeResetTimer !== null) {
       clearTimeout(sliderResizeResetTimer);
     }
+    const wait = typeof holdMs === "number" && holdMs > 0 ? holdMs : 450;
     sliderResizeResetTimer = setTimeout(() => {
       sliderResizeResetTimer = null;
-      isSliderResizing = false;
-    }, 320);
+      if (!isSliderPointerActive) {
+        isSliderResizing = false;
+      }
+    }, wait);
   }
 
   function renderScaleControls() {
@@ -318,6 +343,7 @@
       petContainer.style.width = `${Math.round(baseW * currentScale)}px`;
       petContainer.style.height = `${Math.round(baseH * currentScale)}px`;
     }
+    petContainer.classList.toggle("pet-compact", currentScale * 340 <= 260);
     petContainer.setAttribute("data-scale", String(currentScale));
   }
 
@@ -386,7 +412,8 @@
     const emoText = EMOTION_LABELS[currentEmotion] || "平静";
     const stateText =
       currentMicPaused && validState === "idle" ? "麦已暂停" : STATE_LABELS[validState];
-    const modePrefix = currentMode === "cloud" ? "云端" : "本地";
+    const modePrefix =
+      currentMode === "cloud" ? "云端" : currentMode === "deepseek" ? "DeepSeek" : "本地";
     petContainer.setAttribute("data-mode", currentMode);
     statusLabel.textContent = `[${modePrefix}] ${emoText} · ${stateText}`;
     if (btnStopSpeech) {
@@ -453,7 +480,7 @@
       renderStatusHud();
     },
     onMode(mode) {
-      currentMode = mode === "cloud" ? "cloud" : "local";
+      currentMode = mode === "cloud" || mode === "deepseek" ? mode : "local";
       renderStatusHud();
     },
     onBubble(msg) {
@@ -515,15 +542,41 @@
   renderStatusHud("连接语音服务…");
   wsClient.start();
 
-  if (btnStopSpeech) {
-    btnStopSpeech.addEventListener("click", () => {
-      triggerStopSpeech("ui");
+  // 非激活 HUD 按钮保护：阻止 mousedown/pointerdown 抢占 DOM 焦点，确保点击麦克风等控件保留前台应用焦点
+  function bindNonActivatingButton(el) {
+    if (!el) {
+      return;
+    }
+    el.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+    });
+    el.addEventListener("pointerdown", (e) => {
+      if (e.button === 0) {
+        e.preventDefault();
+      }
     });
   }
 
-  // 点击麦克风开关发送暂停/恢复控制消息，由服务端回显状态驱动 UI 更新
+  bindNonActivatingButton(btnMic);
+  bindNonActivatingButton(btnStopSpeech);
+  bindNonActivatingButton(btnPassthrough);
+  bindNonActivatingButton(statusBadge);
+
+  if (btnStopSpeech) {
+    btnStopSpeech.addEventListener("click", () => {
+      triggerStopSpeech("ui");
+      if (document.activeElement === btnStopSpeech) {
+        btnStopSpeech.blur();
+      }
+    });
+  }
+
+  // 点击麦克风开关发送暂停/恢复控制消息，由服务端回显状态驱动 UI 更新（严格非激活，不抢焦点）
   if (btnMic) {
     btnMic.addEventListener("click", () => {
+      if (document.activeElement === btnMic) {
+        btnMic.blur();
+      }
       if (!wsClient.isConnected()) {
         return;
       }
@@ -553,6 +606,39 @@
   let lastSubmenuAnchor = null;
   let lastPointerPos = null;
   let notifyMenuOverBody = null;
+  let menuCanvasExpanded = false;
+  let menuOpenAnchor = null;
+
+  function applyMenuCanvasLayout(payload) {
+    const expanded = Boolean(payload && payload.expanded && payload.petOffset);
+    menuCanvasExpanded = expanded;
+    if (expanded) {
+      const off = payload.petOffset;
+      document.body.classList.add("menu-canvas-expanded");
+      petContainer.style.left = `${Math.round(off.x)}px`;
+      petContainer.style.top = `${Math.round(off.y)}px`;
+      petContainer.style.width = `${Math.round(off.width)}px`;
+      petContainer.style.height = `${Math.round(off.height)}px`;
+      petContainer.classList.toggle("pet-compact", off.width <= 260);
+      if (isMotionMenuOpen() && menuOpenAnchor) {
+        const adjX = menuOpenAnchor.x + off.x;
+        const adjY = menuOpenAnchor.y + off.y;
+        clampMotionMenuPosition(adjX, adjY);
+        if (motionSubmenuOpen && motionSubmenuTrigger) {
+          positionMotionSubmenu(motionSubmenuTrigger);
+        }
+      }
+    } else {
+      document.body.classList.remove("menu-canvas-expanded");
+      if (isElectronHost) {
+        petContainer.style.left = "";
+        petContainer.style.top = "";
+        petContainer.style.width = "";
+        petContainer.style.height = "";
+      }
+      petContainer.classList.toggle("pet-compact", currentScale * 340 <= 260);
+    }
+  }
 
   function isMotionMenuOpen() {
     return motionMenuOpen && Boolean(motionMenu) && !motionMenu.classList.contains("hidden");
@@ -660,14 +746,27 @@
       return;
     }
     closeMotionSubmenu();
+    clearSliderCommitTimer();
+    isSliderPointerActive = false;
     motionMenuOpen = false;
     motionSubmenuTrigger = null;
     activeMenuScaleSlider = null;
     activeMenuScaleValue = null;
     lastPointerPos = null;
+    menuOpenAnchor = null;
     motionMenu.classList.add("hidden");
     if (contextMenuMain) {
       contextMenuMain.innerHTML = "";
+    }
+    if (isElectronHost && typeof host.setMenuOpen === "function") {
+      host.setMenuOpen(false);
+    }
+    if (!isSkillConfirmOpen()) {
+      if (typeof notifyMenuOverBody === "function") {
+        notifyMenuOverBody(false);
+      } else if (isElectronHost && typeof host.setOverBody === "function") {
+        host.setOverBody(false);
+      }
     }
   }
 
@@ -752,23 +851,81 @@
     motionSubmenu.innerHTML = "";
 
     const snap = animMachine && typeof animMachine.getSnapshot === "function" ? animMachine.getSnapshot() : null;
+    const motionDisabled = Boolean(snap && snap.motionDisabled);
     const activeManualId = snap && snap.manual ? snap.manualClipId : null;
+    const activeLoop = Boolean(snap && snap.loop);
+    const motionMode = (snap && snap.motionMode) || (motionDisabled ? "off" : activeManualId ? (activeLoop ? "manual_loop" : "manual_once") : "auto");
 
-    // 子菜单顶部“恢复自动”项
-    motionSubmenu.appendChild(
-      createMenuItem({
-        action: "auto",
-        label: "恢复自动",
-        tag: !activeManualId ? "当前" : "",
-        active: !activeManualId,
-        onClick() {
-          if (animMachine && typeof animMachine.clearManualClip === "function") {
-            animMachine.clearManualClip();
-          }
-          closeMotionMenu();
-        },
-      })
-    );
+    // 顶部清晰说明：消除“自动 / 关闭动作 / 循环 / 单次”的歧义并显示当前状态
+    const modeSummaryMap = {
+      auto: "当前：自动随机轮播（待机/语音/情绪驱动）",
+      manual_once: "当前：单次点播中（播完自动回归待机）",
+      manual_loop: "当前：循环播放中（手动锁定）",
+      off: "当前：已关闭动作（静态立绘）",
+    };
+    const hintEl = document.createElement("div");
+    hintEl.className = "motion-menu-hint";
+    hintEl.textContent = modeSummaryMap[motionMode] || "自动模式随机轮播全部日常动作；关闭动作仅展示静态图；下方可点播任意动作";
+    motionSubmenu.appendChild(hintEl);
+
+    // 1. 恢复自动（随机轮播全部合适动作）
+    const autoBtn = createMenuItem({
+      action: "auto",
+      label: "恢复自动",
+      tag: !motionDisabled && !activeManualId ? "当前·全动作随机" : "全动作随机",
+      active: !motionDisabled && !activeManualId,
+      onClick() {
+        if (animMachine && typeof animMachine.clearManualClip === "function") {
+          animMachine.clearManualClip();
+        }
+        if (isElectronHost && typeof host.setMotionDisabled === "function") {
+          host.setMotionDisabled(false);
+        }
+        closeMotionMenu();
+      },
+    });
+    autoBtn.title = "退出手动播放或静态模式，从所有合适的日常/情绪动作中随机轮播";
+    motionSubmenu.appendChild(autoBtn);
+
+    // 1b. 关闭动作（静态 PNG，无动画）
+    const disableBtn = createMenuItem({
+      action: "disable-motion",
+      label: "关闭动作",
+      tag: motionDisabled ? "当前·静态图" : "静态图",
+      active: motionDisabled,
+      onClick() {
+        if (animMachine && typeof animMachine.setMotionDisabled === "function") {
+          animMachine.setMotionDisabled(true);
+        }
+        if (isElectronHost && typeof host.setMotionDisabled === "function") {
+          host.setMotionDisabled(true);
+        }
+        closeMotionMenu();
+      },
+    });
+    disableBtn.title = "关闭所有动作与呼吸动画，仅显示静态 PNG 立绘";
+    motionSubmenu.appendChild(disableBtn);
+
+    // 2. 循环播放开关（控制点播动作是循环重复还是播完自动恢复轮播）
+    const loopToggleBtn = createMenuItem({
+      action: "toggle-motion-loop",
+      label: "循环播放",
+      tag: manualMotionLoop ? "开（一直重复）" : "关（播完自动）",
+      active: manualMotionLoop,
+      onClick(e) {
+        e.stopPropagation();
+        manualMotionLoop = !manualMotionLoop;
+        if (animMachine && typeof animMachine.setManualLoop === "function") {
+          animMachine.setManualLoop(manualMotionLoop);
+        }
+        renderMotionSubmenuItems();
+        if (motionSubmenuTrigger) {
+          positionMotionSubmenu(motionSubmenuTrigger);
+        }
+      },
+    });
+    loopToggleBtn.title = "开启后点播的动作会一直循环；关闭则播完一次后自动恢复随机轮播";
+    motionSubmenu.appendChild(loopToggleBtn);
 
     motionSubmenu.appendChild(createMenuSep());
 
@@ -788,15 +945,23 @@
     for (let i = 0; i < items.length; i += 1) {
       const item = items[i];
       const isPlaying = activeManualId === item.id;
+      const playTag = isPlaying
+        ? activeLoop
+          ? "播放中·循环"
+          : "播放中·单次"
+        : "点播";
       motionSubmenu.appendChild(
         createMenuItem({
           clipId: item.id,
           label: item.label || item.id,
-          tag: isPlaying ? "播放中" : item.loop ? "循环" : "单次",
+          tag: playTag,
           active: isPlaying,
           onClick() {
             if (animMachine && typeof animMachine.playClipById === "function") {
-              animMachine.playClipById(item.id);
+              animMachine.playClipById(item.id, { loop: manualMotionLoop });
+            }
+            if (isElectronHost && typeof host.setMotionDisabled === "function") {
+              host.setMotionDisabled(false);
             }
             closeMotionMenu();
           },
@@ -831,12 +996,22 @@
             viewportWidth: vw,
             viewportHeight: vh,
             pad,
+            gap: 4,
           })
         : {
-            left: Math.max(pad, Math.min(vw - subRect.width - pad, mainRect.right - 2)),
+            left: Math.max(pad, Math.min(vw - subRect.width - pad, mainRect.right + 4)),
             top: Math.max(pad, Math.min(vh - subRect.height - pad, triggerRect.top - 4)),
             side: "right",
+            maxWidth: Math.max(80, vw - pad * 2),
+            adjustedMainLeft: null,
           };
+
+    if (typeof pos.adjustedMainLeft === "number" && Number.isFinite(pos.adjustedMainLeft)) {
+      contextMenuMain.style.left = `${pos.adjustedMainLeft}px`;
+    }
+    if (typeof pos.maxWidth === "number" && Number.isFinite(pos.maxWidth) && pos.maxWidth > 0) {
+      motionSubmenu.style.maxWidth = `${pos.maxWidth}px`;
+    }
 
     motionSubmenuSide = pos.side === "left" ? "left" : "right";
     motionSubmenu.setAttribute("data-side", motionSubmenuSide);
@@ -844,10 +1019,11 @@
     motionSubmenu.style.top = `${pos.top}px`;
 
     if (motionSubmenuBridge) {
+      const updatedTriggerRect = triggerEl.getBoundingClientRect();
       const finalSubRect = motionSubmenu.getBoundingClientRect();
       const bridgeRect =
         global.PetMenuLayout && typeof global.PetMenuLayout.computeBridgeRect === "function"
-          ? global.PetMenuLayout.computeBridgeRect(triggerRect, finalSubRect, motionSubmenuSide, 10)
+          ? global.PetMenuLayout.computeBridgeRect(updatedTriggerRect, finalSubRect, motionSubmenuSide, 10)
           : null;
       if (bridgeRect && bridgeRect.width > 0 && bridgeRect.height > 0) {
         motionSubmenuBridge.style.left = `${bridgeRect.left}px`;
@@ -861,6 +1037,13 @@
     }
   }
 
+  function getFunctionalMenuSkills() {
+    // 动作播放统一归口在独立的“切换动作 ▸”菜单中，技能菜单不包含 play_motion / expression 动作技能
+    return registeredSkills.filter(
+      (skill) => skill && skill.id !== "play_motion" && skill.tier !== "expression"
+    );
+  }
+
   function renderSkillSubmenuItems() {
     if (!motionSubmenu) {
       return;
@@ -869,7 +1052,8 @@
     motionSubmenu.setAttribute("aria-label", "技能");
 
     const online = currentOnline && wsClient.isConnected();
-    if (!registeredSkills.length) {
+    const functionalSkills = getFunctionalMenuSkills();
+    if (!functionalSkills.length) {
       const empty = document.createElement("div");
       empty.className = "motion-menu-empty";
       empty.textContent = online ? "暂无已注册技能" : "语音服务离线";
@@ -877,8 +1061,8 @@
       return;
     }
 
-    for (let i = 0; i < registeredSkills.length; i += 1) {
-      const skill = registeredSkills[i];
+    for (let i = 0; i < functionalSkills.length; i += 1) {
+      const skill = functionalSkills[i];
       const tier = skill.tier || "read_only";
       const tierTag = !online ? "离线" : SKILL_TIER_LABELS[tier] || tier;
       const btn = createMenuItem({
@@ -992,11 +1176,12 @@
     bindSubmenuTrigger(motionTrigger, "motions");
     contextMenuMain.appendChild(motionTrigger);
 
-    // 1B. 技能 ▸（悬停侧边展开已注册技能列表：expression/read_only 直接执行，sensitive 弹确认）
+    // 1B. 技能 ▸（仅展示功能性技能；动作播放已独立归口在上方“切换动作 ▸”）
+    const functionalSkillsCount = getFunctionalMenuSkills().length;
     const skillsTrigger = createMenuItem({
       action: "skills",
       label: "技能",
-      tag: registeredSkills.length ? String(registeredSkills.length) : "",
+      tag: functionalSkillsCount ? String(functionalSkillsCount) : "",
       hasSubmenu: true,
       onClick(e) {
         e.stopPropagation();
@@ -1041,15 +1226,31 @@
       })
     );
 
-    // 2B. 运行模式切换（纯本地 <-> 云端大脑）
-    const nextMode = currentMode === "cloud" ? "local" : "cloud";
+    // 2B. 运行模式切换（纯本地 -> DeepSeek -> 云端大脑）
+    const nextMode =
+      currentMode === "local" ? "deepseek" : currentMode === "deepseek" ? "cloud" : "local";
+    const modeLabelMap = {
+      local: "模式: 纯本地",
+      deepseek: "模式: DeepSeek",
+      cloud: "模式: 云端大脑",
+    };
+    const nextModeTagMap = {
+      local: "切到 DeepSeek",
+      deepseek: "切到云端",
+      cloud: "切回本地",
+    };
+    const nextModeToastMap = {
+      local: "已切换到纯本地快速模式（不连云端）",
+      deepseek: "已切换到 DeepSeek 直连模式（正在生效）",
+      cloud: "已切换到云端大脑模式（正在生效）",
+    };
     const canToggleMode =
       (isElectronHost && typeof host.setMode === "function") || voiceOnline;
     contextMenuMain.appendChild(
       createMenuItem({
         action: "toggle-mode",
-        label: currentMode === "cloud" ? "模式: 云端大脑" : "模式: 纯本地",
-        tag: currentMode === "cloud" ? "切回本地" : "切到云端",
+        label: modeLabelMap[currentMode] || "模式: 纯本地",
+        tag: nextModeTagMap[currentMode] || "切换",
         disabled: !canToggleMode,
         onClick() {
           currentMode = nextMode;
@@ -1059,12 +1260,7 @@
           } else if (wsClient.isConnected()) {
             wsClient.setMode(nextMode);
           }
-          showSkillToast(
-            nextMode === "cloud"
-              ? "已切换到云端大脑模式（正在生效）"
-              : "已切换到纯本地快速模式（不连云端）",
-            false
-          );
+          showSkillToast(nextModeToastMap[nextMode] || "已切换运行模式", false);
           closeMotionMenu();
         },
       })
@@ -1072,7 +1268,7 @@
 
     contextMenuMain.appendChild(createMenuSep());
 
-    // 3. 大小滑块（左减右加，平滑实时缩放并持久化；点击百分比恢复 100%）
+    // 3. 大小滑块（拖动时仅更新数值预览，松手一次性应用窗口缩放，彻底杜绝窗口移动导致的滑块正反馈循环）
     const scaleRow = document.createElement("div");
     scaleRow.className = "scale-slider-row";
     scaleRow.setAttribute("data-action", "scale-slider-row");
@@ -1080,7 +1276,7 @@
     const scaleHeader = document.createElement("div");
     scaleHeader.className = "scale-slider-header";
     const scaleLabel = document.createElement("span");
-    scaleLabel.textContent = "桌宠大小";
+    scaleLabel.textContent = "桌宠大小（松手生效）";
     const scaleVal = document.createElement("span");
     scaleVal.id = "menu-scale-value";
     scaleVal.className = "scale-slider-value";
@@ -1088,7 +1284,8 @@
     scaleVal.textContent = `${Math.round(currentScale * 100)}%`;
     scaleVal.addEventListener("click", (e) => {
       e.stopPropagation();
-      markSliderResizing();
+      clearSliderCommitTimer();
+      markSliderResizing(450);
       applyScale(1.0, true, false);
     });
     scaleHeader.appendChild(scaleLabel);
@@ -1096,10 +1293,18 @@
 
     const sliderCtrl = document.createElement("div");
     sliderCtrl.className = "scale-slider-control";
-    const minusIcon = document.createElement("span");
-    minusIcon.className = "scale-slider-icon scale-icon-minus";
-    minusIcon.setAttribute("aria-hidden", "true");
+    const minusIcon = document.createElement("button");
+    minusIcon.type = "button";
+    minusIcon.className = "scale-slider-btn scale-icon-minus";
+    minusIcon.setAttribute("aria-label", "缩小 10%");
+    minusIcon.title = "缩小 10%";
     minusIcon.textContent = "-";
+    minusIcon.addEventListener("click", (e) => {
+      e.stopPropagation();
+      clearSliderCommitTimer();
+      markSliderResizing(450);
+      applyScale(currentScale - SCALE_STEP, true, false);
+    });
 
     const slider = document.createElement("input");
     slider.id = "menu-scale-slider";
@@ -1107,33 +1312,80 @@
     slider.className = "scale-slider-input";
     slider.min = String(MIN_SCALE);
     slider.max = String(MAX_SCALE);
-    slider.step = "0.05";
+    slider.step = "0.01";
     slider.value = String(currentScale);
     slider.setAttribute("aria-label", "调整桌宠大小");
+
+    const commitSliderScale = () => {
+      clearSliderCommitTimer();
+      isSliderPointerActive = false;
+      markSliderResizing(450);
+      applyScale(Number(slider.value), true, false);
+    };
+
     slider.addEventListener("pointerdown", (e) => {
       e.stopPropagation();
-      markSliderResizing();
+      clearSliderCommitTimer();
+      isSliderPointerActive = true;
+      markSliderResizing(1500);
     });
     slider.addEventListener("input", (e) => {
       e.stopPropagation();
-      markSliderResizing();
-      applyScale(Number(slider.value), true, true);
+      markSliderResizing(1500);
+      // 关键：在 Electron 壳中，拖动过程中绝不调用 host.setScale() 改窗口 bounds，
+      // 避免窗口缩放移动滑块自身屏幕坐标而产生正反馈雪崩（只能拖到最小/最大）。
+      if (isElectronHost) {
+        const previewScale = clampScale(Number(slider.value));
+        currentScale = previewScale;
+        renderScaleControls();
+        // 键盘方向键（非指针拖动）时做防抖提交
+        if (!isSliderPointerActive) {
+          clearSliderCommitTimer();
+          sliderCommitTimer = setTimeout(() => {
+            sliderCommitTimer = null;
+            applyScale(currentScale, true, false);
+          }, 140);
+        }
+      } else {
+        applyScale(Number(slider.value), false, false);
+      }
+    });
+    slider.addEventListener("pointerup", (e) => {
+      e.stopPropagation();
+      if (isSliderPointerActive) {
+        commitSliderScale();
+      }
+    });
+    slider.addEventListener("pointercancel", (e) => {
+      e.stopPropagation();
+      if (isSliderPointerActive) {
+        commitSliderScale();
+      }
     });
     slider.addEventListener("change", (e) => {
       e.stopPropagation();
-      markSliderResizing();
-      applyScale(Number(slider.value), true, false);
+      commitSliderScale();
     });
     slider.addEventListener("dblclick", (e) => {
       e.stopPropagation();
-      markSliderResizing();
+      clearSliderCommitTimer();
+      isSliderPointerActive = false;
+      markSliderResizing(450);
       applyScale(1.0, true, false);
     });
 
-    const plusIcon = document.createElement("span");
-    plusIcon.className = "scale-slider-icon scale-icon-plus";
-    plusIcon.setAttribute("aria-hidden", "true");
+    const plusIcon = document.createElement("button");
+    plusIcon.type = "button";
+    plusIcon.className = "scale-slider-btn scale-icon-plus";
+    plusIcon.setAttribute("aria-label", "放大 10%");
+    plusIcon.title = "放大 10%";
     plusIcon.textContent = "+";
+    plusIcon.addEventListener("click", (e) => {
+      e.stopPropagation();
+      clearSliderCommitTimer();
+      markSliderResizing(450);
+      applyScale(currentScale + SCALE_STEP, true, false);
+    });
 
     sliderCtrl.appendChild(minusIcon);
     sliderCtrl.appendChild(slider);
@@ -1246,7 +1498,11 @@
     renderMotionMenuItems();
     motionMenu.classList.remove("hidden");
     motionMenuOpen = true;
+    menuOpenAnchor = { x: Number(clientX) || 0, y: Number(clientY) || 0 };
     clampMotionMenuPosition(clientX, clientY);
+    if (isElectronHost && typeof host.setMenuOpen === "function") {
+      host.setMenuOpen(true);
+    }
     if (typeof notifyMenuOverBody === "function") {
       notifyMenuOverBody(true);
     } else if (isElectronHost && typeof host.setOverBody === "function") {
@@ -1336,16 +1592,35 @@
     });
   }
 
-  // 点击菜单外部时关闭
+  // 点击菜单外部时关闭（含透明遮罩拦截，防止穿透触发角色拖拽或误点 HUD 按钮）
+  if (motionMenu) {
+    motionMenu.addEventListener("pointerdown", (e) => {
+      if (!isMotionMenuOpen()) {
+        return;
+      }
+      if (e.target === motionMenu) {
+        e.preventDefault();
+        e.stopPropagation();
+        closeMotionMenu();
+      }
+    });
+  }
+
   document.addEventListener(
     "pointerdown",
     (e) => {
       if (!isMotionMenuOpen()) {
         return;
       }
-      if (motionMenu.contains(e.target)) {
+      const inPanel =
+        (contextMenuMain && contextMenuMain.contains(e.target)) ||
+        (motionSubmenu && motionSubmenu.contains(e.target)) ||
+        (motionSubmenuBridge && motionSubmenuBridge.contains(e.target));
+      if (inPanel) {
         return;
       }
+      e.preventDefault();
+      e.stopPropagation();
       closeMotionMenu();
     },
     true
@@ -1378,10 +1653,13 @@
 
   window.addEventListener("resize", () => {
     if (isMotionMenuOpen()) {
-      if (isSliderResizing) {
+      if (isSliderResizing || menuCanvasExpanded) {
         const rect = contextMenuMain ? contextMenuMain.getBoundingClientRect() : null;
         if (rect) {
           clampMotionMenuPosition(rect.left, rect.top);
+          if (motionSubmenuOpen && motionSubmenuTrigger) {
+            positionMotionSubmenu(motionSubmenuTrigger);
+          }
         }
       } else {
         closeMotionMenu();
@@ -1540,13 +1818,35 @@
     });
 
     if (typeof host.onManualMotion === "function") {
-      host.onManualMotion((clipId) => {
+      host.onManualMotion((payload) => {
         if (!animMachine) {
           return;
         }
+        if (payload && typeof payload === "object") {
+          if (typeof payload.loop === "boolean") {
+            manualMotionLoop = payload.loop;
+            if (typeof animMachine.setManualLoop === "function") {
+              animMachine.setManualLoop(manualMotionLoop);
+            }
+          }
+          if (payload.setLoopOnly) {
+            return;
+          }
+          closeMotionMenu();
+          if (payload.disableMotion === true && typeof animMachine.setMotionDisabled === "function") {
+            animMachine.setMotionDisabled(true);
+            return;
+          }
+          if (typeof payload.clipId === "string" && payload.clipId.trim()) {
+            animMachine.playClipById(payload.clipId.trim(), { loop: manualMotionLoop });
+          } else {
+            animMachine.clearManualClip();
+          }
+          return;
+        }
         closeMotionMenu();
-        if (typeof clipId === "string" && clipId.trim()) {
-          animMachine.playClipById(clipId.trim());
+        if (typeof payload === "string" && payload.trim()) {
+          animMachine.playClipById(payload.trim(), { loop: manualMotionLoop });
         } else {
           animMachine.clearManualClip();
         }
@@ -1556,6 +1856,20 @@
     if (typeof host.onStopSpeech === "function") {
       host.onStopSpeech((source) => {
         triggerStopSpeech(source || "hotkey");
+      });
+    }
+
+    if (typeof host.onCloseMenu === "function") {
+      host.onCloseMenu(() => {
+        if (isMotionMenuOpen()) {
+          closeMotionMenu();
+        }
+      });
+    }
+
+    if (typeof host.onMenuCanvas === "function") {
+      host.onMenuCanvas((payload) => {
+        applyMenuCanvasLayout(payload);
       });
     }
 
@@ -1582,12 +1896,18 @@
       if (!st) {
         return;
       }
-      if (typeof st.scale === "number") {
+      if (typeof st.scale === "number" && !isSliderResizing) {
         applyScale(st.scale, false);
       }
       if (typeof st.mode === "string") {
-        currentMode = st.mode === "cloud" ? "cloud" : "local";
+        currentMode = st.mode === "cloud" || st.mode === "deepseek" ? st.mode : "local";
         renderStatusHud();
+      }
+      if (typeof st.motionDisabled === "boolean" && animMachine && typeof animMachine.setMotionDisabled === "function") {
+        const curSnap = typeof animMachine.getSnapshot === "function" ? animMachine.getSnapshot() : null;
+        if (!curSnap || Boolean(curSnap.motionDisabled) !== st.motionDisabled) {
+          animMachine.setMotionDisabled(st.motionDisabled);
+        }
       }
       currentPassthroughEnabled = Boolean(st.passthroughEnabled);
       currentGhostLock = Boolean(st.ghostLock);

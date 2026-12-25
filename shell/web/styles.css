@@ -218,6 +218,12 @@ body.mode-browser #pet-stage {
   animation-duration: 6s;
 }
 
+.pet-figure.motion-disabled,
+#pet-container[data-motion-disabled="true"] .pet-figure {
+  animation: none !important;
+  transform: none !important;
+}
+
 #pet-container[data-online="false"] #pet-sprite {
   filter: grayscale(0.45) saturate(0.6) brightness(0.86) drop-shadow(0 6px 12px rgba(10, 22, 42, 0.22));
 }
@@ -327,7 +333,34 @@ body.mode-browser #pet-stage {
   background: var(--offline);
 }
 
-/* 小尺寸窗口下保持 HUD 紧凑可用、不溢出不遮挡 */
+/* 小尺寸桌宠下保持 HUD 紧凑可用、不溢出不遮挡（与独立缩放的菜单 UI 解耦） */
+#pet-container.pet-compact #pet-hud {
+  margin-top: 0;
+  gap: 3px;
+}
+
+#pet-container.pet-compact .status-pill,
+#pet-container.pet-compact .mini-toggle {
+  font-size: 10px;
+  padding: 4px 6px;
+  gap: 3px;
+}
+
+#pet-container.pet-compact .dot {
+  width: 6px;
+  height: 6px;
+}
+
+#pet-container.pet-compact .pet-offline-badge {
+  top: 4px;
+  right: 6px;
+}
+
+#pet-container.pet-compact .pet-offline-canvas {
+  width: 24px;
+  height: 20px;
+}
+
 @media (max-width: 260px) {
   #pet-hud {
     margin-top: 0;
@@ -363,11 +396,13 @@ body.mode-browser #pet-stage {
   position: fixed;
   inset: 0;
   z-index: 40;
-  pointer-events: none;
+  pointer-events: auto;
+  background: transparent;
 }
 
 .motion-menu.hidden {
   display: none;
+  pointer-events: none;
 }
 
 .context-menu-panel,
@@ -376,7 +411,7 @@ body.mode-browser #pet-stage {
   left: 8px;
   top: 8px;
   pointer-events: auto;
-  min-width: 136px;
+  min-width: 128px;
   max-width: calc(100vw - 12px);
   max-height: calc(100vh - 12px);
   max-height: calc(100dvh - 12px);
@@ -402,7 +437,7 @@ body.mode-browser #pet-stage {
 
 .context-submenu {
   z-index: 43;
-  min-width: 126px;
+  min-width: 120px;
 }
 
 .context-submenu.hidden {
@@ -499,6 +534,45 @@ body.mode-browser #pet-stage {
   text-align: center;
 }
 
+.motion-menu-item > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.motion-menu-hint {
+  padding: 4px 8px 5px;
+  font-size: 10px;
+  line-height: 1.35;
+  color: #94a3b8;
+  white-space: normal;
+  max-width: 100%;
+}
+
+.scale-slider-btn {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: #cbd5e1;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  padding: 0;
+}
+
+.scale-slider-btn:hover {
+  background: rgba(79, 195, 247, 0.22);
+  border-color: rgba(79, 195, 247, 0.45);
+  color: #e0f2fe;
+}
+
 .scale-slider-row {
   display: flex;
   flex-direction: column;
@@ -546,23 +620,10 @@ body.mode-browser #pet-stage {
   cursor: pointer;
 }
 
-@media (max-width: 260px) {
-  .context-menu-panel,
-  .context-submenu {
-    min-width: 102px;
-    padding: 4px;
-    border-radius: 10px;
-  }
-
-  .motion-menu-item {
-    font-size: 11px;
-    padding: 4px 6px;
-    gap: 4px;
-  }
-
-  .motion-menu-item-tag {
-    font-size: 9px;
-  }
+/* 菜单 UI 缩放完全独立于桌宠缩放（固定可读像素尺寸，不随小窗缩小压扁） */
+body.menu-canvas-expanded #pet-container {
+  position: fixed;
+  transform: none;
 }
 
 /* ---------------- 平板顶部控制栏与配置弹窗 ---------------- */

@@ -56,7 +56,7 @@ DEFAULT_EMOTION = "calm"
 STATES = frozenset({"idle", "listening", "thinking", "speaking"})
 DEFAULT_STATE = "idle"
 
-MODES = frozenset({"local", "cloud"})
+MODES = frozenset({"local", "cloud", "deepseek"})
 DEFAULT_MODE = "local"
 
 MAX_WS_FRAME_BYTES = 16 * 1024  # 客户端仅允许发送轻量 ping 帧

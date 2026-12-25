@@ -149,7 +149,7 @@ _SYNONYM_GROUPS: tuple[tuple[str, ...], ...] = (
     ("网易云音乐", "网易云", "cloudmusic", "wangyiyun", "云音乐", "网抑云"),
     ("qq音乐", "qqmusic", "扣扣音乐"),
     ("酷狗音乐", "酷狗", "kugou"),
-    ("豆包", "doubao", "豆宝", "刀包", "逗包", "兜包", "导博", "豆光", "灯播"),
+    ("豆包", "doubao", "豆宝", "刀包", "刀博", "逗包", "兜包", "导博", "豆光", "灯播"),
     ("uu加速器", "网易uu加速器", "uu", "uu加速", "悠悠加速器", "网易悠悠加速器", "优优加速器", "游游加速器", "youyoujiasuqi", "uujiasuqi", "悠悠加速", "优优加速", "uubooster"),
     ("雷神加速器", "雷神", "nn加速器"),
     ("奇游加速器", "奇游"),
@@ -419,6 +419,8 @@ _CONFIRM_REMEMBER_EXACT = frozenset({
     "以后直接打开", "以后都直接打开", "下次直接打开", "以后直接开", "以后不用问",
     "以后不用问了", "以后别问了", "记住", "记住允许", "允许并记住", "总是允许",
     "永远允许", "以后自动打开",
+    "以后直接输入", "以后都直接输入", "下次直接输入", "以后直接打字", "以后都直接打字",
+    "下次直接打字", "以后自动输入",
 })
 _CONFIRM_APPROVE_EXACT = frozenset({
     "确认", "确定", "允许", "同意", "好的", "好", "好呀", "好哒", "是的", "是", "对",
@@ -526,19 +528,26 @@ _RESUME_VOICE_EXACT = frozenset({
 # 2. 查时间/日期（允许带问号）
 _TELL_TIME_RE = re.compile(
     r"^(?:现在几点(?:钟)?(?:了)?|几点(?:钟)?(?:了)?|几时(?:了)?|"
-    r"现在(?:是什么|什么)时间|报个?时|"
-    r"今天(?:是)?(?:星期几|周几|礼拜几|几月几号|几号|几日|什么日子))$"
+    r"现在(?:是什么|什么)时间(?:了)?|(?:查看|当前)时间|报个?时|报下时|"
+    r"今天(?:是)?(?:星期几|周几|礼拜几|几月几号|几号|几日|什么日子)(?:了)?)$"
+)
+
+# 2b. 系统状态 / 电量 / CPU 查询（允许带问号）
+_SYSTEM_INFO_RE = re.compile(
+    r"^(?:(?:查看|查一下|查下|看看|看下)?(?:系统状态|电脑状态|电脑信息|系统信息|电池状态|电池电量|电量|cpu(?:负载|使用率|占用)?)|"
+    r"(?:电脑|笔记本|电池)?(?:还有多少电|剩多少电|还有电吗|电量多少|电量是多少|多少电了?|cpu(?:负载|使用率|占用)?(?:多少|是多少|高不高)))$",
+    re.IGNORECASE,
 )
 
 # 3. 音量与媒体控制
 _MEDIA_RULES: tuple[tuple[re.Pattern[str], str, dict[str, Any]], ...] = (
     (
-        re.compile(r"^(?:音量(?:调|放|弄)?大(?:一点|一些|些)?|声音(?:调|放|弄)?大(?:一点|一些|些)?|调大音量|调大声音|加大音量|增大音量|音量加|声音加)$"),
+        re.compile(r"^(?:音量(?:调|放|弄)?大(?:一点|一些|些|点)?|声音(?:调|放|弄)?大(?:一点|一些|些|点)?|调大音量|调大声音|加大音量|增大音量|音量加|声音加|大声点|大点声)$"),
         "volume_up",
         {"action": "volume_up", "steps": 3},
     ),
     (
-        re.compile(r"^(?:音量(?:调|放|弄)?小(?:一点|一些|些)?|声音(?:调|放|弄)?小(?:一点|一些|些)?|调小音量|调小声音|减小音量|降低音量|音量减|声音减)$"),
+        re.compile(r"^(?:音量(?:调|放|弄)?小(?:一点|一些|些|点)?|声音(?:调|放|弄)?小(?:一点|一些|些|点)?|调小音量|调小声音|减小音量|降低音量|音量减|声音减|小声点|小点声)$"),
         "volume_down",
         {"action": "volume_down", "steps": 3},
     ),
@@ -548,12 +557,12 @@ _MEDIA_RULES: tuple[tuple[re.Pattern[str], str, dict[str, Any]], ...] = (
         {"action": "volume_mute"},
     ),
     (
-        re.compile(r"^(?:暂停播放|暂停音乐|继续播放|播放音乐|恢复播放|音乐暂停|播放暂停)$"),
+        re.compile(r"^(?:暂停播放|暂停音乐|继续播放|播放音乐|恢复播放|音乐暂停|播放暂停|放歌)$"),
         "play_pause",
         {"action": "play_pause"},
     ),
     (
-        re.compile(r"^(?:下一首|切歌|换一首歌?|下一曲|切下一首)$"),
+        re.compile(r"^(?:下一首|切歌|换一首歌?|换首歌|下一曲|切下一首|切下一曲)$"),
         "next_track",
         {"action": "next_track"},
     ),
@@ -571,10 +580,10 @@ _MEDIA_RULES: tuple[tuple[re.Pattern[str], str, dict[str, Any]], ...] = (
 
 # 4. 桌宠动作触发
 _MOTION_RULES: tuple[tuple[re.Pattern[str], dict[str, Any]], ...] = (
-    (re.compile(r"^(?:伸个?懒腰|做个?伸懒腰)$"), {"clip_id": "idle_stretch_01"}),
+    (re.compile(r"^(?:伸个?懒腰|做个?伸懒腰|做个?动作|表演(?:一下)?|来个?动作)$"), {"clip_id": "idle_stretch_01"}),
     (re.compile(r"^(?:转个?圈|转圈圈)$"), {"clip_id": "emotion_calm_01"}),
     (re.compile(r"^(?:打个?哈欠)$"), {"clip_id": "emotion_sleepy_01"}),
-    (re.compile(r"^(?:开心跳|跳个?舞|跳一跳)$"), {"clip_id": "emotion_happy_01"}),
+    (re.compile(r"^(?:开心跳|跳个?舞|跳支舞|跳一跳)$"), {"clip_id": "emotion_happy_01"}),
     (re.compile(r"^(?:害羞|脸红|卖个?萌)$"), {"clip_id": "emotion_shy_01"}),
     (re.compile(r"^(?:挥挥手|打个?招呼|行个?礼)$"), {"clip_id": "emotion_excited_01"}),
 )
@@ -598,6 +607,31 @@ _OPEN_APP_RE = re.compile(
     r"^(?:(?:打开|启动|开启|运行|开个)(?P<t1>.+?)|"
     r"把(?P<t2>.+?)(?:打开|启动|开启))$"
 )
+
+# 9. 向当前聚焦窗口或指定白名单应用输入文字（支持真机 ASR 常见话术如“在此见面输入我喜欢你”“在z code里面输入我喜欢你”）
+_TYPE_TEXT_VERB_GROUP = r"(?:输入文字|输入一段文字|输入一句话|输入一下|打一下字|打个字|打字|输入|键入|敲入|打一下|敲一下)"
+_TYPE_TEXT_DIRECT_RE = re.compile(
+    r"^(?:(?:在这儿|在这里|在此界面|在此见面|在此窗口|在这个界面|在这个窗口|在当前界面|在当前窗口|在输入框|在文本框|在光标处|当前窗口|当前界面|这里|这儿|里面)[，,、\s]*)?"
+    r"(?:帮我|给我|请|麻烦|帮忙)?" + _TYPE_TEXT_VERB_GROUP + r"[：:，,、\s]*(?P<text>.+)$"
+)
+_TYPE_TEXT_IN_APP_RE = re.compile(
+    r"^(?:在|给|往)(?P<app>.+?)(?:里面|里|中|界面里?|窗口里?)[，,、\s]*"
+    r"(?:帮我|给我|请|麻烦|帮忙)?" + _TYPE_TEXT_VERB_GROUP + r"[：:，,、\s]*(?P<text>.+)$"
+)
+_TYPE_TEXT_IN_APP_NO_LOC_RE = re.compile(
+    r"^(?:在|给|往)(?P<app>[^\s，,。！？?!]{1,24}?)[，,、\s]*"
+    r"(?:帮我|给我|请|麻烦|帮忙)?" + _TYPE_TEXT_VERB_GROUP + r"[：:，,、\s]*(?P<text>.+)$"
+)
+_TYPE_TEXT_BA_RE = re.compile(
+    r"^把(?P<text>.+?)(?:输入|打|键入|敲)(?:进去|进来|出来|到当前窗口|到这里)$"
+)
+_TYPE_TEXT_GENERIC_LOCATIONS = frozenset({
+    "此", "此界面", "此见面", "这", "这里", "这儿", "当前", "当前窗口", "当前界面",
+    "这个窗口", "这个界面", "输入框", "文本框", "光标处", "这里面",
+})
+_TYPE_TEXT_QUESTION_GUARD_RE = re.compile(r"^(?:怎么|如何|为什么|能不能|可不可以|会不会|是不是|你会|你能|你可以)")
+_TYPE_TEXT_INVALID_TEXT_ONLY = frozenset({"吗", "呢", "呀", "啊", "吧", "什么", "啥", "文字", "字"})
+MAX_TYPE_TEXT_UTTERANCE_CHARS = 200
 
 # 剥离目标名称首尾残留的指示词/填充词与“这个软件/软件/应用/程序/后台”修饰语
 _TARGET_NOISE_PREFIX_RE = re.compile(
@@ -700,6 +734,128 @@ class LocalFastPathRouter:
             return None
         return None
 
+    def _match_type_text_intent(self, raw: str) -> Optional[RouteMatch]:
+        """
+        识别语音打字/输入指令（必须在 _CLOUD_GUARD_WORDS 检查之前运行，
+        避免输入内容中含“喜欢”“开心”等词被闲聊保护误拦）。
+        """
+        body = _WAKE_PREFIX_RE.sub("", raw).strip()
+        body = _TRIM_PUNCT_RE.sub("", body)
+        if not body:
+            return None
+        if any(body.startswith(neg) for neg in _NEGATION_PREFIXES):
+            return None
+        if _TYPE_TEXT_QUESTION_GUARD_RE.match(body):
+            return None
+
+        # 先尝试剥离礼貌/口语前缀（不剥离“在...”）
+        politeness_stripped = re.sub(
+            r"^(?:(?:我想让你|我想|我要|请|麻烦|帮我|给我|帮忙|快点|快|赶紧|现在|直接)+[，,、\s]*)+",
+            "",
+            body,
+        ).strip()
+        probe = politeness_stripped or body
+        if any(probe.startswith(neg) for neg in _NEGATION_PREFIXES) or _TYPE_TEXT_QUESTION_GUARD_RE.match(probe):
+            return None
+
+        def _clean_payload(val: str) -> str:
+            cleaned = _TRIM_PUNCT_RE.sub("", (val or "").strip())
+            if not cleaned or cleaned in _TYPE_TEXT_INVALID_TEXT_ONLY:
+                return ""
+            return cleaned
+
+        # 1) 优先匹配“在<应用>里面输入<文字>”
+        m_app = _TYPE_TEXT_IN_APP_RE.match(probe)
+        if m_app:
+            app_raw = (m_app.group("app") or "").strip()
+            text_val = _clean_payload(m_app.group("text") or "")
+            if text_val:
+                norm_loc = clean_app_target(app_raw)
+                if app_raw in _TYPE_TEXT_GENERIC_LOCATIONS or norm_loc in _TYPE_TEXT_GENERIC_LOCATIONS:
+                    return RouteMatch(
+                        intent="type_text",
+                        skill_id="type_text",
+                        args={"text": text_val},
+                        confidence=0.97,
+                        reason=f"本地指令：向当前窗口输入文字({text_val[:16]})",
+                        matched_rule="type_text_direct",
+                    )
+                canonical = self._resolve_app_target(app_raw) if self._whitelist is not None else None
+                if canonical:
+                    return RouteMatch(
+                        intent="type_text",
+                        skill_id="type_text",
+                        args={"text": text_val, "app": canonical},
+                        confidence=0.97,
+                        reason=f"本地指令：向{canonical}输入文字({text_val[:16]})",
+                        matched_rule="type_text_in_app",
+                    )
+                # 未命中白名单但属于明确打字句式（如“在输入框里输入...”），仍向当前聚焦窗口输入
+                return RouteMatch(
+                    intent="type_text",
+                    skill_id="type_text",
+                    args={"text": text_val},
+                    confidence=0.93,
+                    reason=f"本地指令：向当前窗口输入文字({text_val[:16]})",
+                    matched_rule="type_text_fallback_focused",
+                )
+
+        # 2) 直接输入/打字句式：“输入我喜欢你”、“在此见面输入我喜欢你”、“打字你好”
+        m_dir = _TYPE_TEXT_DIRECT_RE.match(probe)
+        if m_dir:
+            text_val = _clean_payload(m_dir.group("text") or "")
+            if text_val:
+                return RouteMatch(
+                    intent="type_text",
+                    skill_id="type_text",
+                    args={"text": text_val},
+                    confidence=0.98,
+                    reason=f"本地指令：向当前窗口输入文字({text_val[:16]})",
+                    matched_rule="type_text_direct",
+                )
+
+        # 3) 省略方位词的“在<白名单应用>输入<文字>”（如“在记事本输入你好”）：仅当命中白名单或通用位置词时放行
+        m_app_short = _TYPE_TEXT_IN_APP_NO_LOC_RE.match(probe)
+        if m_app_short:
+            app_raw = (m_app_short.group("app") or "").strip()
+            text_val = _clean_payload(m_app_short.group("text") or "")
+            if text_val:
+                norm_loc = clean_app_target(app_raw)
+                if app_raw in _TYPE_TEXT_GENERIC_LOCATIONS or norm_loc in _TYPE_TEXT_GENERIC_LOCATIONS:
+                    return RouteMatch(
+                        intent="type_text",
+                        skill_id="type_text",
+                        args={"text": text_val},
+                        confidence=0.96,
+                        reason=f"本地指令：向当前窗口输入文字({text_val[:16]})",
+                        matched_rule="type_text_direct",
+                    )
+                canonical = self._resolve_app_target(app_raw) if self._whitelist is not None else None
+                if canonical:
+                    return RouteMatch(
+                        intent="type_text",
+                        skill_id="type_text",
+                        args={"text": text_val, "app": canonical},
+                        confidence=0.96,
+                        reason=f"本地指令：向{canonical}输入文字({text_val[:16]})",
+                        matched_rule="type_text_in_app",
+                    )
+
+        # 4) “把<文字>输入进去/打进去”
+        m_ba = _TYPE_TEXT_BA_RE.match(probe)
+        if m_ba:
+            text_val = _clean_payload(m_ba.group("text") or "")
+            if text_val:
+                return RouteMatch(
+                    intent="type_text",
+                    skill_id="type_text",
+                    args={"text": text_val},
+                    confidence=0.95,
+                    reason=f"本地指令：向当前窗口输入文字({text_val[:16]})",
+                    matched_rule="type_text_ba",
+                )
+        return None
+
     def route(self, text: Any) -> Optional[RouteMatch]:
         if not isinstance(text, str):
             return None
@@ -708,12 +864,7 @@ class LocalFastPathRouter:
         if not raw:
             return None
 
-        # 去掉标点和空白后判断长度，长句一律交云端
-        compact_len = len(re.sub(r"[\s，,。\.！!？\?、~～…]+", "", raw))
-        if compact_len == 0 or compact_len > MAX_FASTPATH_CHARS:
-            return None
-
-        # 随时打断说话（闭嘴/停/别说了）最高优先级，先于否定词和闲聊保护检查
+        # 随时打断说话（闭嘴/停/别说了）最高优先级，先于长度、否定词和闲聊保护检查
         if is_stop_speech_utterance(raw):
             return RouteMatch(
                 intent="stop_speech",
@@ -723,6 +874,21 @@ class LocalFastPathRouter:
                 reason="本地指令：停止说话",
                 matched_rule="stop_speech",
             )
+
+        # 去掉标点和空白后判断长度
+        compact_len = len(re.sub(r"[\s，,。\.！!？\?、~～…]+", "", raw))
+        if compact_len == 0:
+            return None
+
+        # 语音打字/输入指令：先于 _CLOUD_GUARD_WORDS 检查（防止待输入文本里的“喜欢”等词被误拦）
+        if compact_len <= MAX_TYPE_TEXT_UTTERANCE_CHARS:
+            tt_match = self._match_type_text_intent(raw)
+            if tt_match is not None:
+                return tt_match
+
+        # 其余本地快路径限制短句，长句一律交云端
+        if compact_len > MAX_FASTPATH_CHARS:
+            return None
 
         # 情感/闲聊/条件/因果/叙事词一律交云端
         if any(w in raw for w in _CLOUD_GUARD_WORDS):
@@ -805,6 +971,17 @@ class LocalFastPathRouter:
                 matched_rule="tell_time",
             )
 
+        # 系统状态 / 电量 / CPU 查询（允许句尾问号）
+        if _SYSTEM_INFO_RE.match(core_stripped):
+            return RouteMatch(
+                intent="system_info",
+                skill_id="system_info",
+                args={},
+                confidence=1.0,
+                reason="本地指令：查询系统状态",
+                matched_rule="system_info",
+            )
+
         # 其余意图若为疑问句（含 ? / ？ 或以 吗/呢 结尾），一律交云端防误触发
         if "?" in raw or "？" in raw or raw.endswith(("吗", "呢")):
             return None
@@ -822,18 +999,6 @@ class LocalFastPathRouter:
                     confidence=0.98,
                     reason=f"本地指令：媒体控制({action_name})",
                     matched_rule=f"media:{action_name}",
-                )
-
-        # 桌宠动作
-        for pattern, motion_args in _MOTION_RULES:
-            if pattern.match(core_stripped):
-                return RouteMatch(
-                    intent="play_motion",
-                    skill_id="play_motion",
-                    args=dict(motion_args),
-                    confidence=0.95,
-                    reason="本地指令：播放桌宠动作",
-                    matched_rule=f"motion:{motion_args.get('clip_id')}",
                 )
 
         # 白名单应用类意图：仅当目标解析到当前白名单中实际登记的应用时才命中

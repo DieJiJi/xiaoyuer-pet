@@ -18,6 +18,7 @@ const {
 } = require("electron");
 const userData = require("./user-data");
 const shortcutScanner = require("./shortcut-scanner");
+const menuLayout = require("./web/menu-layout");
 const { VoiceServiceManager, GptSovitsSidecar } = require("./runtime-manager");
 
 const BASE_WINDOW_WIDTH = 340;
@@ -33,6 +34,7 @@ let tray = null;
 let dragTimer = null;
 let dragOriginCursor = null;
 let dragOriginBounds = null;
+let menuSavedPetBounds = null;
 let appPaths = null;
 let appSources = null;
 let voiceManager = null;
@@ -140,13 +142,142 @@ const hostState = {
   passthroughEnabled: true, // 默认开启：除桌宠身体外透明区域鼠标穿透
   ghostLock: false,         // 游戏全穿透锁（Alt+Shift+P）：连身体也一并穿透
   confirmActive: false,     // 敏感技能确认弹窗激活时强制置顶且临时解除穿透
+  menuOpen: false,          // 右键自定义菜单打开状态（打开期间支持点击外部/Esc 关闭，关闭即恢复非激活）
   alwaysOnTop: true,
   overBody: false,
   dragging: false,
   scale: 1.0,
   autoStart: false,
+  manualLoop: false,        // 托盘手动动作菜单：false=播完恢复自动轮播，true=循环重复播放
+  motionDisabled: false,    // 关闭动作：true=静态 PNG 展示，不播放任何动作/呼吸动画
   mode: "local",            // 运行模式：local（纯本地快速模式）| cloud（云端大脑模式）
 };
+
+let menuEscapeShortcutRegistered = false;
+
+function unregisterMenuEscapeShortcut() {
+  if (!menuEscapeShortcutRegistered) {
+    return;
+  }
+  try {
+    globalShortcut.unregister("Escape");
+  } catch (_err) {
+    // ignore
+  }
+  menuEscapeShortcutRegistered = false;
+}
+
+function expandWindowForMenuIfNeeded() {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return;
+  }
+  const petBounds = menuSavedPetBounds ? Object.assign({}, menuSavedPetBounds) : mainWindow.getBounds();
+  const display = screen.getDisplayMatching(petBounds);
+  const workArea = display ? display.workArea : screen.getPrimaryDisplay().workArea;
+  const layout = menuLayout.computeMenuCanvasBounds({
+    petBounds,
+    workArea,
+    minWidth: menuLayout.MENU_MIN_VIEWPORT_WIDTH,
+    minHeight: menuLayout.MENU_MIN_VIEWPORT_HEIGHT,
+  });
+  if (layout.expanded) {
+    menuSavedPetBounds = petBounds;
+    mainWindow.setBounds(layout.canvasBounds);
+    mainWindow.webContents.send("pet:menu-canvas", {
+      expanded: true,
+      petOffset: layout.petOffset,
+      petBounds,
+      canvasBounds: layout.canvasBounds,
+      expandSideX: layout.expandSideX,
+      expandSideY: layout.expandSideY,
+    });
+  } else if (menuSavedPetBounds) {
+    menuSavedPetBounds = null;
+    mainWindow.webContents.send("pet:menu-canvas", {
+      expanded: false,
+      petOffset: null,
+    });
+  }
+}
+
+function restoreWindowAfterMenu() {
+  if (!menuSavedPetBounds) {
+    return;
+  }
+  const saved = menuSavedPetBounds;
+  menuSavedPetBounds = null;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.setBounds(saved);
+    mainWindow.webContents.send("pet:menu-canvas", {
+      expanded: false,
+      petOffset: null,
+    });
+  }
+}
+
+function setMenuOpenState(open) {
+  const next = Boolean(open);
+  if (hostState.menuOpen === next) {
+    if (!next) {
+      restoreWindowAfterMenu();
+      unregisterMenuEscapeShortcut();
+      ensurePetNonActivating();
+    }
+    return;
+  }
+  hostState.menuOpen = next;
+  if (next) {
+    expandWindowForMenuIfNeeded();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      // 仅在菜单打开期间临时允许聚焦，使点击窗口外桌面/其他应用可立即触发 blur 关闭菜单
+      if (typeof mainWindow.setFocusable === "function") {
+        mainWindow.setFocusable(true);
+      }
+      if (typeof mainWindow.focus === "function") {
+        mainWindow.focus();
+      }
+    }
+    try {
+      if (!menuEscapeShortcutRegistered) {
+        menuEscapeShortcutRegistered = Boolean(
+          globalShortcut.register("Escape", () => {
+            if (hostState.menuOpen && mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send("pet:close-menu", "escape");
+            }
+            setMenuOpenState(false);
+          })
+        );
+      }
+    } catch (_err) {
+      menuEscapeShortcutRegistered = false;
+    }
+  } else {
+    restoreWindowAfterMenu();
+    unregisterMenuEscapeShortcut();
+    ensurePetNonActivating();
+  }
+  syncMousePassthrough();
+}
+
+function ensurePetNonActivating() {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return;
+  }
+  if (hostState.menuOpen) {
+    return;
+  }
+  // 恢复严格非激活浮窗（WS_EX_NOACTIVATE）：点击麦克风/确认层/桌宠绝不抢占外部应用前台焦点
+  if (
+    typeof mainWindow.isFocused === "function" &&
+    mainWindow.isFocused() &&
+    typeof mainWindow.blur === "function"
+  ) {
+    mainWindow.blur();
+  }
+  if (typeof mainWindow.setFocusable === "function") {
+    mainWindow.setFocusable(false);
+  }
+}
 
 // =====================================================================
 // 纯代码生成 16x16 PNG 托盘图标（零外部图标文件）
@@ -223,8 +354,8 @@ function syncMousePassthrough() {
   if (!mainWindow || mainWindow.isDestroyed()) {
     return;
   }
-  if (hostState.confirmActive) {
-    // 敏感技能确认弹窗激活时，强制解除穿透（即便处于 ghostLock），保证按钮 100% 可点击
+  if (hostState.confirmActive || hostState.menuOpen) {
+    // 敏感技能确认弹窗或右键菜单激活时，强制解除穿透，保证点击菜单项与菜单外遮罩均可靠响应
     mainWindow.setIgnoreMouseEvents(false);
     return;
   }
@@ -255,6 +386,7 @@ function broadcastHostState() {
     alwaysOnTop: hostState.alwaysOnTop,
     scale: hostState.scale,
     mode: hostState.mode,
+    motionDisabled: hostState.motionDisabled,
   });
   refreshTrayMenu();
 }
@@ -280,15 +412,26 @@ async function setServiceMode(nextMode) {
   return { ok: true, mode };
 }
 
-function setWindowScale(nextScale) {
+function setWindowScale(nextScale, options) {
+  const opts = options || {};
+  const shouldPersist = opts.persist !== false;
+  const prevScale = hostState.scale;
   const clamped = clampScale(nextScale);
-  const changed = clamped !== hostState.scale;
+  const changed = clamped !== prevScale;
   hostState.scale = clamped;
-  saveScale(clamped);
+  const { width, height } = getWindowSize(clamped);
 
+  if (shouldPersist) {
+    saveScale(clamped);
+    logMainError(
+      "scale-save",
+      `scale=${clamped.toFixed(2)} (prev=${prevScale.toFixed(2)}, size=${width}x${height}, state=${getShellStatePath()})`
+    );
+  }
+
+  // 仅缩放桌宠主窗口（mainWindow），与设置窗口（setupWindow）位置/尺寸完全解耦
   if (mainWindow && !mainWindow.isDestroyed()) {
-    const curBounds = mainWindow.getBounds();
-    const { width, height } = getWindowSize(clamped);
+    const curBounds = menuSavedPetBounds ? Object.assign({}, menuSavedPetBounds) : mainWindow.getBounds();
     // 以右下角为锚点缩放，避免靠边桌宠放大后溢出屏幕右下角
     let nx = Math.round(curBounds.x + curBounds.width - width);
     let ny = Math.round(curBounds.y + curBounds.height - height);
@@ -296,11 +439,41 @@ function setWindowScale(nextScale) {
     const workArea = display ? display.workArea : screen.getPrimaryDisplay().workArea;
     nx = Math.max(workArea.x, Math.min(workArea.x + workArea.width - width, nx));
     ny = Math.max(workArea.y, Math.min(workArea.y + workArea.height - height, ny));
-    mainWindow.setBounds({ x: nx, y: ny, width, height });
+    const nextPetBounds = { x: nx, y: ny, width, height };
+    if (hostState.menuOpen) {
+      const layout = menuLayout.computeMenuCanvasBounds({
+        petBounds: nextPetBounds,
+        workArea,
+        minWidth: menuLayout.MENU_MIN_VIEWPORT_WIDTH,
+        minHeight: menuLayout.MENU_MIN_VIEWPORT_HEIGHT,
+      });
+      if (layout.expanded) {
+        menuSavedPetBounds = nextPetBounds;
+        mainWindow.setBounds(layout.canvasBounds);
+        mainWindow.webContents.send("pet:menu-canvas", {
+          expanded: true,
+          petOffset: layout.petOffset,
+          petBounds: nextPetBounds,
+          canvasBounds: layout.canvasBounds,
+          expandSideX: layout.expandSideX,
+          expandSideY: layout.expandSideY,
+        });
+      } else {
+        menuSavedPetBounds = null;
+        mainWindow.setBounds(nextPetBounds);
+        mainWindow.webContents.send("pet:menu-canvas", {
+          expanded: false,
+          petOffset: null,
+        });
+      }
+    } else {
+      mainWindow.setBounds(nextPetBounds);
+    }
   }
   if (changed) {
     broadcastHostState();
   }
+  return { ok: true, scale: clamped, width, height, persisted: shouldPersist };
 }
 
 function stopWindowDrag() {
@@ -432,19 +605,56 @@ function getTrayMotionMenuItems() {
   }));
 }
 
-function sendManualMotion(clipId) {
+function sendManualMotion(clipId, options) {
   if (!mainWindow || mainWindow.isDestroyed()) {
     return;
   }
-  mainWindow.webContents.send("pet:manual-motion", typeof clipId === "string" ? clipId : null);
+  const opts = options || {};
+  if (opts.disableMotion === true) {
+    hostState.motionDisabled = true;
+    mainWindow.webContents.send("pet:manual-motion", {
+      disableMotion: true,
+      loop: hostState.manualLoop,
+    });
+    refreshTrayMenu();
+    return;
+  }
+  hostState.motionDisabled = false;
+  const payload =
+    typeof clipId === "string"
+      ? { clipId, loop: typeof opts.loop === "boolean" ? opts.loop : hostState.manualLoop, disableMotion: false }
+      : { clipId: null, loop: hostState.manualLoop, disableMotion: false };
+  mainWindow.webContents.send("pet:manual-motion", payload);
+  refreshTrayMenu();
 }
 
 function buildManualMotionSubmenu() {
   const items = getTrayMotionMenuItems();
   const submenu = [
     {
-      label: "恢复自动",
+      label: "恢复自动（随机轮播全部日常动作）",
       click: () => sendManualMotion(null),
+    },
+    {
+      label: "关闭动作（静态图，无动作）",
+      type: "checkbox",
+      checked: hostState.motionDisabled,
+      click: () => sendManualMotion(null, { disableMotion: true }),
+    },
+    {
+      label: "循环播放手动动作（关闭=播完恢复自动）",
+      type: "checkbox",
+      checked: hostState.manualLoop,
+      click: () => {
+        hostState.manualLoop = !hostState.manualLoop;
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send("pet:manual-motion", {
+            setLoopOnly: true,
+            loop: hostState.manualLoop,
+          });
+        }
+        refreshTrayMenu();
+      },
     },
     { type: "separator" },
   ];
@@ -452,7 +662,7 @@ function buildManualMotionSubmenu() {
     const item = items[i];
     submenu.push({
       label: item.label,
-      click: () => sendManualMotion(item.id),
+      click: () => sendManualMotion(item.id, { loop: hostState.manualLoop }),
     });
   }
   return submenu;
@@ -478,13 +688,19 @@ function buildContextMenu() {
       submenu: buildManualMotionSubmenu(),
     },
     {
-      label: `运行模式（当前：${hostState.mode === "cloud" ? "云端大脑" : "纯本地"}）`,
+      label: `运行模式（当前：${hostState.mode === "cloud" ? "云端大脑" : hostState.mode === "deepseek" ? "DeepSeek 直连" : "纯本地"}）`,
       submenu: [
         {
           label: "纯本地模式（快速测速，不连云端）",
           type: "radio",
-          checked: hostState.mode !== "cloud",
+          checked: hostState.mode === "local",
           click: () => setServiceMode("local"),
+        },
+        {
+          label: "DeepSeek 直连模式（OpenAI 兼容流式对话）",
+          type: "radio",
+          checked: hostState.mode === "deepseek",
+          click: () => setServiceMode("deepseek"),
         },
         {
           label: "云端大脑模式（连接 AstrBot）",
@@ -603,6 +819,9 @@ function createPetWindow() {
   const initX = Math.round(workArea.x + workArea.width - width - 36);
   const initY = Math.round(workArea.y + workArea.height - height - 24);
 
+  // 非激活浮窗设计（对应 Windows WS_EX_NOACTIVATE）：
+  // focusable: false + show: false + showInactive()，避免桌宠出现、点击、确认弹窗或隐藏时
+  // 抢占外部应用（如 ZCode 输入框）的前台焦点与光标（caret）。
   mainWindow = new BrowserWindow({
     x: initX,
     y: initY,
@@ -611,6 +830,9 @@ function createPetWindow() {
     transparent: true,
     frame: false,
     alwaysOnTop: true,
+    focusable: false,
+    skipTaskbar: true,
+    show: false,
     hasShadow: false,
     resizable: false,
     maximizable: false,
@@ -628,6 +850,21 @@ function createPetWindow() {
 
   mainWindow.setAlwaysOnTop(true, "screen-saver");
 
+  const showPetInactive = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      return;
+    }
+    if (!mainWindow.isVisible()) {
+      if (typeof mainWindow.showInactive === "function") {
+        mainWindow.showInactive();
+      } else {
+        mainWindow.show();
+      }
+    }
+  };
+
+  mainWindow.once("ready-to-show", showPetInactive);
+
   // 禁止打开任何外部远程链接
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   mainWindow.webContents.on("will-navigate", (event) => {
@@ -637,12 +874,19 @@ function createPetWindow() {
   mainWindow.loadFile(path.join(__dirname, "web", "index.html"));
 
   mainWindow.webContents.on("did-finish-load", () => {
+    showPetInactive();
     syncMousePassthrough();
     broadcastHostState();
   });
 
   mainWindow.on("blur", () => {
     stopWindowDrag();
+    if (hostState.menuOpen) {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("pet:close-menu", "blur");
+      }
+      setMenuOpenState(false);
+    }
   });
 
   mainWindow.on("closed", () => {
@@ -793,23 +1037,43 @@ function registerIpcHandlers() {
     }
   });
 
+  ipcMain.on("pet:menu-open", (_event, open) => {
+    setMenuOpenState(open);
+  });
+
   ipcMain.on("pet:confirm-active", (_event, active) => {
     const next = Boolean(active);
     hostState.confirmActive = next;
     if (next && mainWindow && !mainWindow.isDestroyed()) {
-      if (mainWindow.isMinimized()) {
-        mainWindow.restore();
-      }
       mainWindow.setAlwaysOnTop(true, "screen-saver");
-      mainWindow.show();
+      // 非激活窗口（focusable: false / WS_EX_NOACTIVATE）始终使用 showInactive()，
+      // 展示确认弹层或点击【允许】时绝不抢夺外部应用（如 ZCode）前台焦点与输入光标。
+      if (typeof mainWindow.showInactive === "function") {
+        mainWindow.showInactive();
+      }
       if (typeof mainWindow.moveTop === "function") {
         mainWindow.moveTop();
       }
-      mainWindow.focus();
     } else if (!next && mainWindow && !mainWindow.isDestroyed()) {
+      // 隐藏/关闭确认条时仅恢复置顶级别与穿透状态，绝不调用 focus()/show() 抢占焦点
       mainWindow.setAlwaysOnTop(hostState.alwaysOnTop, "screen-saver");
+      if (
+        typeof mainWindow.isFocused === "function" &&
+        mainWindow.isFocused() &&
+        typeof mainWindow.blur === "function"
+      ) {
+        mainWindow.blur();
+      }
     }
     syncMousePassthrough();
+  });
+
+  ipcMain.on("pet:set-motion-disabled", (_event, disabled) => {
+    const next = Boolean(disabled);
+    if (hostState.motionDisabled !== next) {
+      hostState.motionDisabled = next;
+      refreshTrayMenu();
+    }
   });
 
   ipcMain.on("pet:toggle-passthrough", () => {
@@ -874,9 +1138,125 @@ function registerIpcHandlers() {
     return {
       isFirstRun: firstRunWizardActive,
       userDataDir: appPaths ? appPaths.userDataDir : "",
-      settings: userData.extractWizardSettings(cfg, Object.assign({}, st, { autoStart: hostState.autoStart })),
+      settings: userData.extractWizardSettings(
+        cfg,
+        Object.assign({}, st, { autoStart: hostState.autoStart, scale: hostState.scale })
+      ),
       whitelist: userData.extractWhitelistSettings(cfg),
     };
+  });
+
+  ipcMain.handle("setup:set-scale", (_event, payload) => {
+    const data = payload && typeof payload === "object" ? payload : { scale: payload };
+    return setWindowScale(data.scale, { persist: data.persist !== false });
+  });
+
+  ipcMain.handle("setup:whitelist-pick-folder", async () => {
+    try {
+      const targetWin = setupWindow && !setupWindow.isDestroyed() ? setupWindow : mainWindow;
+      let defaultPath = "";
+      try {
+        defaultPath = app.getPath("desktop");
+      } catch (_err) {
+        defaultPath = "";
+      }
+      const picked = await dialog.showOpenDialog(targetWin, {
+        title: "选择要批量扫描应用的文件夹（支持桌面快捷方式 .lnk 与 .exe）",
+        defaultPath: defaultPath || undefined,
+        properties: ["openDirectory"],
+      });
+      if (picked.canceled || !Array.isArray(picked.filePaths) || picked.filePaths.length === 0) {
+        return { ok: true, canceled: true, items: [], scannedCount: 0, skippedDangerousCount: 0, errorCount: 0 };
+      }
+      const res = await shortcutScanner.scanFolderForApps(picked.filePaths[0], {
+        checkExists: true,
+        maxDepth: 4,
+        chunkSize: 20,
+        itemTimeoutMs: 1500,
+        totalTimeoutMs: 15000,
+      });
+      logMainError(
+        "whitelist-pick-folder",
+        `folder=${picked.filePaths[0]} items=${(res.items || []).length} scanned=${res.scannedCount || 0}`
+      );
+      return res;
+    } catch (err) {
+      logMainError("whitelist-pick-folder", err);
+      return {
+        ok: false,
+        error: err ? err.message : "扫描文件夹失败",
+        items: [],
+        scannedCount: 0,
+        skippedDangerousCount: 0,
+        errorCount: 1,
+      };
+    }
+  });
+
+  ipcMain.handle("setup:whitelist-pick-files", async () => {
+    try {
+      const targetWin = setupWindow && !setupWindow.isDestroyed() ? setupWindow : mainWindow;
+      let defaultPath = "";
+      try {
+        defaultPath = app.getPath("desktop");
+      } catch (_err) {
+        defaultPath = "";
+      }
+      const picked = await dialog.showOpenDialog(targetWin, {
+        title: "选择桌面快捷方式（.lnk）或应用程序（.exe）",
+        defaultPath: defaultPath || undefined,
+        properties: ["openFile", "multiSelections"],
+        filters: [
+          { name: "快捷方式与应用程序 (*.lnk, *.exe)", extensions: ["lnk", "exe"] },
+          { name: "所有文件 (*.*)", extensions: ["*"] },
+        ],
+      });
+      if (picked.canceled || !Array.isArray(picked.filePaths) || picked.filePaths.length === 0) {
+        return { ok: true, canceled: true, items: [], rejected: [] };
+      }
+      const res = await shortcutScanner.resolvePickedAppFiles(picked.filePaths, {
+        checkExists: true,
+        resolveShortcutNames: true,
+        electronApp: app,
+      });
+      logMainError(
+        "whitelist-pick-files",
+        `picked=${picked.filePaths.length} resolved=${(res.items || []).length} rejected=${(res.rejected || []).length}`
+      );
+      return res;
+    } catch (err) {
+      logMainError("whitelist-pick-files", err);
+      return {
+        ok: false,
+        error: err ? err.message : "选择文件失败",
+        items: [],
+        rejected: [],
+      };
+    }
+  });
+
+  ipcMain.handle("setup:whitelist-resolve-files", async (_event, filePaths) => {
+    try {
+      const list = Array.isArray(filePaths) ? filePaths : [];
+      const res = await shortcutScanner.resolvePickedAppFiles(list, {
+        checkExists: true,
+        resolveShortcutNames: true,
+        electronApp: app,
+      });
+      logMainError(
+        "whitelist-resolve-files",
+        `input=${list.length} resolved=${(res.items || []).length} rejected=${(res.rejected || []).length}`
+      );
+      return res;
+    } catch (err) {
+      logMainError("whitelist-resolve-files", err);
+      return {
+        ok: false,
+        error: err ? err.message : "解析文件失败",
+        items: [],
+        rejected: [],
+      };
+    }
   });
 
   ipcMain.handle("setup:whitelist-scan", async () => {
@@ -1016,11 +1396,15 @@ function registerIpcHandlers() {
 if (gotSingleInstanceLock) {
   app.on("second-instance", () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
-      if (mainWindow.isMinimized()) {
-        mainWindow.restore();
+      // 桌宠主窗为非激活窗口（WS_EX_NOACTIVATE），二次唤醒仅无焦点显示，不抢占前台输入
+      if (typeof mainWindow.showInactive === "function") {
+        mainWindow.showInactive();
+      } else {
+        mainWindow.show();
       }
-      mainWindow.show();
-      mainWindow.focus();
+      if (typeof mainWindow.moveTop === "function") {
+        mainWindow.moveTop();
+      }
     } else if (setupWindow && !setupWindow.isDestroyed()) {
       setupWindow.show();
       setupWindow.focus();
@@ -1080,6 +1464,7 @@ if (gotSingleInstanceLock) {
 
   app.on("will-quit", () => {
     stopWindowDrag();
+    unregisterMenuEscapeShortcut();
     if (voiceManager) {
       voiceManager.stop();
     }

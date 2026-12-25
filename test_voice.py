@@ -1020,12 +1020,11 @@ class TestLocalOnlyMode(unittest.IsolatedAsyncioTestCase):
             self.assertGreaterEqual(len(keys_sent), 1)
             self.assertEqual(len(tts.calls), 0)
 
-            # 3. 桌宠动作
-            r_motion = await svc.reply("伸个懒腰")
-            self.assertIsNotNone(r_motion)
-            self.assertEqual(r_motion["skill_id"], "play_motion")
-            self.assertTrue(r_motion["ok"])
-            self.assertTrue(any(c == "idle_stretch_01" for c, _ in motions))
+            # 3. 查系统状态（电量/CPU）
+            r_sys = await svc.reply("查看系统状态")
+            self.assertIsNotNone(r_sys)
+            self.assertEqual(r_sys["skill_id"], "system_info")
+            self.assertTrue(r_sys["ok"])
             self.assertEqual(len(tts.calls), 0)
 
             # 4. 暂停监听 -> 产生气泡 + beep
@@ -1035,8 +1034,8 @@ class TestLocalOnlyMode(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(any("暂停" in b[0] for b in bubbles))
             self.assertEqual(len(tts.calls), 0)
 
-            # 确认至少收集了 3 条诚实的 skill_result
-            self.assertEqual([r.skill_id for r in skill_results], ["tell_time", "media_control", "play_motion"])
+            # 确认收集了 3 条诚实的 skill_result（tell_time, media_control, system_info）
+            self.assertEqual([r.skill_id for r in skill_results], ["tell_time", "media_control", "system_info"])
         finally:
             player.close()
 

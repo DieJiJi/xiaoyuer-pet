@@ -370,17 +370,33 @@
         if (!figureEl || !videoSlots.length) {
           return;
         }
-        if (!decision || !decision.clip || decision.fallback === "png") {
+        const isDisabled = Boolean(decision && decision.motionDisabled);
+        figureEl.classList.toggle("motion-disabled", isDisabled);
+        figureEl.setAttribute("data-motion-disabled", String(isDisabled));
+        if (isDisabled || !decision || !decision.clip || decision.fallback === "png") {
           fallbackToPng();
           return;
         }
 
         const clip = decision.clip;
+        const shouldLoop = typeof decision.loop === "boolean" ? decision.loop : Boolean(clip.loop);
         const crossfadeMs =
           typeof decision.crossfadeMs === "number" && decision.crossfadeMs >= 0
             ? decision.crossfadeMs
             : 220;
         figureEl.style.setProperty("--pet-crossfade-ms", `${crossfadeMs}ms`);
+
+        // 仅切换当前动作的循环状态时原地更新，避免闪烁重播
+        if (
+          decision.reason === "manual_loop_toggle" &&
+          renderMode === "webm" &&
+          activeClipId === clip.id &&
+          activeSlotIdx >= 0 &&
+          videoSlots[activeSlotIdx]
+        ) {
+          videoSlots[activeSlotIdx].loop = shouldLoop;
+          return;
+        }
 
         // 相同循环片段已在播放时无需重新加载（手动选择时允许重播）
         if (
@@ -391,6 +407,7 @@
           !videoSlots[activeSlotIdx].paused &&
           decision.reason !== "manual_select"
         ) {
+          videoSlots[activeSlotIdx].loop = shouldLoop;
           return;
         }
 
@@ -455,7 +472,7 @@
 
         nextVideo.oncanplay = handleReady;
         nextVideo.onerror = handleFailure;
-        nextVideo.loop = Boolean(clip.loop);
+        nextVideo.loop = shouldLoop;
         nextVideo.setAttribute("data-clip-id", clip.id);
         nextVideo.src = clip.url;
         try {

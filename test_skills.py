@@ -100,10 +100,12 @@ class TestSkillLoader(unittest.TestCase):
                 "tell_time",
                 "play_motion",
                 "system_info",
+                "type_text",
             },
         )
         self.assertEqual(reg.get("open_app").manifest.tier, "sensitive")
         self.assertEqual(reg.get("close_app").manifest.tier, "sensitive")
+        self.assertEqual(reg.get("type_text").manifest.tier, "sensitive")
         self.assertEqual(reg.get("focus_app").manifest.tier, "read_only")
         self.assertEqual(reg.get("minimize_app").manifest.tier, "read_only")
         self.assertEqual(reg.get("media_control").manifest.tier, "read_only")
@@ -669,6 +671,7 @@ class TestSkillBridgeAndShellE2E(unittest.IsolatedAsyncioTestCase):
                     "tell_time",
                     "play_motion",
                     "system_info",
+                    "type_text",
                 },
             )
 

@@ -1123,6 +1123,376 @@ console.log("JS_MENU_LAYOUT_OK");
         self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
         self.assertIn("JS_MENU_LAYOUT_OK", proc.stdout)
 
+    def test_disable_motion_static_png_menu_and_state_machine(self) -> None:
+        """验证动作菜单中紧邻“恢复自动”新增“关闭动作（静态 PNG，无动画）”及状态机行为。"""
+        with open(os.path.join(WEB_DIR, "app.js"), "r", encoding="utf-8") as f:
+            app_js = f.read()
+        idx_auto = app_js.index('label: "恢复自动"')
+        idx_disable = app_js.index('label: "关闭动作"')
+        idx_loop = app_js.index('label: "循环播放"')
+        self.assertLess(idx_auto, idx_disable)
+        self.assertLess(idx_disable, idx_loop)
+        self.assertIn("setMotionDisabled(true)", app_js)
+        self.assertIn("disableMotion", app_js)
+
+        with open(os.path.join(SHELL_DIR, "main.js"), "r", encoding="utf-8") as f:
+            main_js = f.read()
+        t_auto = main_js.index("恢复自动（随机轮播全部日常动作）")
+        t_disable = main_js.index("关闭动作（静态图，无动作）")
+        t_loop = main_js.index("循环播放手动动作")
+        self.assertLess(t_auto, t_disable)
+        self.assertLess(t_disable, t_loop)
+        self.assertIn("pet:set-motion-disabled", main_js)
+
+        with open(os.path.join(SHELL_DIR, "preload.js"), "r", encoding="utf-8") as f:
+            preload_js = f.read()
+        self.assertIn("setMotionDisabled", preload_js)
+        self.assertIn("pet:set-motion-disabled", preload_js)
+
+        with open(os.path.join(WEB_DIR, "pet-avatar.js"), "r", encoding="utf-8") as f:
+            avatar_js = f.read()
+        self.assertIn("motion-disabled", avatar_js)
+        self.assertIn("data-motion-disabled", avatar_js)
+
+        with open(os.path.join(WEB_DIR, "styles.css"), "r", encoding="utf-8") as f:
+            styles = f.read()
+        self.assertIn(".pet-figure.motion-disabled", styles)
+        self.assertIn("animation: none !important;", styles)
+
+        node = shutil.which("node")
+        self.assertIsNotNone(node, "node is required to run state machine verification")
+        js_script = r"""
+const assert = require("assert");
+const fs = require("fs");
+const path = require("path");
+const webDir = process.env.PET_WEB_DIR;
+const loader = require(path.join(webDir, "motion-loader.js"));
+const sm = require(path.join(webDir, "animation-state-machine.js"));
+
+const rawManifest = JSON.parse(
+  fs.readFileSync(path.join(webDir, "motions", "sample", "manifest.json"), "utf8")
+);
+const pack = loader.normalizeManifest(rawManifest, "sample", "./motions/sample");
+
+const decisions = [];
+const machine = sm.createAnimationStateMachine({
+  onTransition: (d) => decisions.push(d),
+});
+machine.setMotionPack(pack);
+machine.setOnline(true);
+assert.strictEqual(machine.getSnapshot().fallback, "webm");
+assert.strictEqual(machine.getSnapshot().motionDisabled, false);
+
+// 开启“关闭动作” -> 立刻切为静态 PNG 且不播放任何动作
+const dOff = machine.setMotionDisabled(true);
+assert.strictEqual(dOff.motionDisabled, true);
+assert.strictEqual(dOff.fallback, "png");
+assert.strictEqual(dOff.clip, null);
+assert.strictEqual(machine.isMotionDisabled(), true);
+
+// 语音状态变化、情绪变化、点击、拖拽均保持静态 PNG
+machine.setVoiceState("listening");
+assert.strictEqual(machine.getSnapshot().fallback, "png");
+assert.strictEqual(machine.getSnapshot().clip, null);
+machine.setVoiceState("speaking");
+assert.strictEqual(machine.getSnapshot().fallback, "png");
+machine.setVoiceState("idle");
+machine.setEmotion("happy");
+assert.strictEqual(machine.getSnapshot().fallback, "png");
+machine.triggerClick();
+assert.strictEqual(machine.getSnapshot().fallback, "png");
+
+// 点击“恢复自动” -> 解除静态模式并恢复 WebM 自动播放
+const dAuto = machine.clearManualClip();
+assert.strictEqual(dAuto.motionDisabled, false);
+assert.strictEqual(dAuto.fallback, "webm");
+assert.ok(dAuto.clip && dAuto.clip.id);
+
+// 再次关闭动作后，点播具体动作也会自动退出静态模式
+machine.setMotionDisabled(true);
+assert.strictEqual(machine.getSnapshot().fallback, "png");
+const dPlay = machine.playClipById("emotion_happy_01");
+assert.strictEqual(dPlay.motionDisabled, false);
+assert.strictEqual(dPlay.fallback, "webm");
+assert.strictEqual(dPlay.clip.id, "emotion_happy_01");
+
+machine.destroy();
+console.log("JS_DISABLE_MOTION_OK");
+"""
+        env = dict(os.environ, PET_WEB_DIR=WEB_DIR)
+        proc = subprocess.run(
+            [node, "-e", js_script],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            env=env,
+        )
+        self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
+        self.assertIn("JS_DISABLE_MOTION_OK", proc.stdout)
+
+
+class TestFourConsultationIssues(unittest.TestCase):
+    """4 项设计专项回归测试：菜单外点/Esc关闭、子菜单侧边不覆盖+翻转、麦非激活保焦点、动作状态机五态流转。"""
+
+    def test_issue1_menu_click_outside_and_esc_close_contracts(self) -> None:
+        with open(os.path.join(SHELL_DIR, "preload.js"), "r", encoding="utf-8") as f:
+            preload_js = f.read()
+        for token in ("setMenuOpen", "pet:menu-open", "onCloseMenu", "pet:close-menu"):
+            self.assertIn(token, preload_js)
+
+        with open(os.path.join(SHELL_DIR, "main.js"), "r", encoding="utf-8") as f:
+            main_js = f.read()
+        for token in (
+            "menuOpen:",
+            "setMenuOpenState",
+            "unregisterMenuEscapeShortcut",
+            "ensurePetNonActivating",
+            'ipcMain.on("pet:menu-open"',
+            'globalShortcut.register("Escape"',
+            'globalShortcut.unregister("Escape")',
+            'send("pet:close-menu", "blur")',
+            'send("pet:close-menu", "escape")',
+        ):
+            self.assertIn(token, main_js)
+
+        with open(os.path.join(WEB_DIR, "app.js"), "r", encoding="utf-8") as f:
+            app_js = f.read()
+        for token in (
+            "host.setMenuOpen(true)",
+            "host.setMenuOpen(false)",
+            "host.onCloseMenu",
+            "e.target === motionMenu",
+        ):
+            self.assertIn(token, app_js)
+
+        with open(os.path.join(WEB_DIR, "styles.css"), "r", encoding="utf-8") as f:
+            styles = f.read()
+        self.assertIn(".motion-menu {\n  position: fixed;\n  inset: 0;\n  z-index: 40;\n  pointer-events: auto;", styles)
+
+    def test_issue2_submenu_side_layout_no_cover_and_edge_flip(self) -> None:
+        node = shutil.which("node")
+        self.assertIsNotNone(node, "node is required")
+
+        js_script = r"""
+const assert = require("assert");
+const path = require("path");
+const layout = require(path.join(process.env.PET_WEB_DIR, "menu-layout.js"));
+
+// 1. 右侧空间充足：严格分离（gap=4），绝不重叠或覆盖主菜单
+const r1 = layout.computeSubmenuPosition({
+  mainRect: { left: 10, right: 140, top: 30, bottom: 260 },
+  triggerRect: { left: 14, right: 136, top: 36, bottom: 62 },
+  subWidth: 140,
+  subHeight: 200,
+  viewportWidth: 340,
+  viewportHeight: 420,
+  pad: 6,
+  gap: 4,
+});
+assert.strictEqual(r1.side, "right");
+assert.strictEqual(r1.overlapsMain, false);
+assert.strictEqual(r1.adjustedMainLeft, null);
+assert.strictEqual(r1.left, 144);
+assert.ok(r1.left >= 140 + 4, "right submenu must not overlap main panel");
+
+// 2. 主菜单靠右：边缘自动翻转至左侧，严格分离无覆盖
+const r2 = layout.computeSubmenuPosition({
+  mainRect: { left: 194, right: 334, top: 30, bottom: 260 },
+  triggerRect: { left: 198, right: 330, top: 36, bottom: 62 },
+  subWidth: 140,
+  subHeight: 200,
+  viewportWidth: 340,
+  viewportHeight: 420,
+  pad: 6,
+  gap: 4,
+});
+assert.strictEqual(r2.side, "left");
+assert.strictEqual(r2.overlapsMain, false);
+assert.strictEqual(r2.adjustedMainLeft, null);
+assert.strictEqual(r2.left + 140, 190);
+assert.ok(r2.left + 140 <= 194 - 4, "left submenu must not overlap main panel");
+
+// 3. 主菜单居中（340px 窗口，左右单边均不足 150px，但 130+4+150=284 <= 328）：自动平移主菜单避免覆盖
+const r3 = layout.computeSubmenuPosition({
+  mainRect: { left: 105, right: 235, top: 30, bottom: 260 },
+  triggerRect: { left: 109, right: 231, top: 36, bottom: 62 },
+  subWidth: 150,
+  subHeight: 200,
+  viewportWidth: 340,
+  viewportHeight: 420,
+  pad: 6,
+  gap: 4,
+});
+assert.strictEqual(r3.overlapsMain, false);
+assert.strictEqual(typeof r3.adjustedMainLeft, "number");
+const newMainRight3 = r3.adjustedMainLeft + 130;
+if (r3.side === "right") {
+  assert.ok(r3.left >= newMainRight3 + 4, `expected no cover on right: sub=${r3.left} mainRight=${newMainRight3}`);
+  assert.ok(r3.left + 150 <= 340 - 6);
+} else {
+  assert.ok(r3.left + 150 <= r3.adjustedMainLeft - 4, "expected no cover on left");
+  assert.ok(r3.left >= 6);
+}
+
+// 4. 偏窄窗口（260px 宽，main=128，sub=140，gap=4，availTotal=248 -> sideAvail=116 >= 96）：主菜单贴边+压缩子菜单 maxWidth，仍零覆盖
+const r4 = layout.computeSubmenuPosition({
+  mainRect: { left: 66, right: 194, top: 20, bottom: 220 },
+  triggerRect: { left: 70, right: 190, top: 24, bottom: 48 },
+  subWidth: 140,
+  subHeight: 180,
+  viewportWidth: 260,
+  viewportHeight: 320,
+  pad: 6,
+  gap: 4,
+});
+assert.strictEqual(r4.overlapsMain, false);
+assert.strictEqual(typeof r4.adjustedMainLeft, "number");
+assert.ok(r4.maxWidth >= 96 && r4.maxWidth <= 116);
+if (r4.side === "right") {
+  assert.ok(r4.left >= r4.adjustedMainLeft + 128 + 4);
+} else {
+  assert.ok(r4.left + r4.maxWidth <= r4.adjustedMainLeft - 4);
+}
+
+console.log("JS_SUBMENU_NO_COVER_OK");
+"""
+        env = dict(os.environ, PET_WEB_DIR=WEB_DIR)
+        proc = subprocess.run([node, "-e", js_script], capture_output=True, text=True, timeout=10, env=env)
+        self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
+        self.assertIn("JS_SUBMENU_NO_COVER_OK", proc.stdout)
+
+    def test_issue3_mic_toggle_non_activating_focus_contracts(self) -> None:
+        with open(os.path.join(SHELL_DIR, "main.js"), "r", encoding="utf-8") as f:
+            main_js = f.read()
+        self.assertIn("focusable: false,", main_js)
+        self.assertIn("showInactive()", main_js)
+        self.assertIn("ensurePetNonActivating()", main_js)
+
+        with open(os.path.join(WEB_DIR, "index.html"), "r", encoding="utf-8") as f:
+            html = f.read()
+        self.assertIn('id="btn-mic"\n          type="button"\n          tabindex="-1"', html)
+
+        with open(os.path.join(WEB_DIR, "app.js"), "r", encoding="utf-8") as f:
+            app_js = f.read()
+        self.assertIn("bindNonActivatingButton(btnMic)", app_js)
+        self.assertIn("btnMic.blur()", app_js)
+
+    def test_issue4_motion_state_machine_five_modes_transitions(self) -> None:
+        node = shutil.which("node")
+        self.assertIsNotNone(node, "node is required")
+
+        js_script = r"""
+const assert = require("assert");
+const fs = require("fs");
+const path = require("path");
+const webDir = process.env.PET_WEB_DIR;
+const loader = require(path.join(webDir, "motion-loader.js"));
+const fsm = require(path.join(webDir, "animation-state-machine.js"));
+
+const rawManifest = JSON.parse(
+  fs.readFileSync(path.join(webDir, "motions", "sample", "manifest.json"), "utf8")
+);
+const pack = loader.normalizeManifest(rawManifest, "sample", "./motions/sample");
+
+let now = 1000;
+const timers = new Map();
+let tid = 1;
+const sm = fsm.createAnimationStateMachine({
+  now: () => now,
+  rng: () => 0.2,
+  setTimer: (fn, ms) => {
+    const id = tid++;
+    timers.set(id, { fn, ms });
+    return id;
+  },
+  clearTimer: (id) => timers.delete(id),
+});
+
+sm.setMotionPack(pack);
+sm.setOnline(true);
+
+// 1. idle / auto 模式
+assert.strictEqual(sm.getMotionMode(), "auto");
+assert.strictEqual(sm.getSnapshot().state, "idle");
+assert.strictEqual(sm.getSnapshot().fallback, "webm");
+
+// 2. single-complete：单次点播期间不被重复 idle 或情绪同步打断，播完后完整回归 idle + auto
+const dOnce = sm.playClipById("emotion_happy_01", { loop: false });
+assert.strictEqual(dOnce.motionMode, "manual_once");
+assert.strictEqual(dOnce.loop, false);
+assert.strictEqual(dOnce.clip.id, "emotion_happy_01");
+
+sm.setVoiceState("idle");
+sm.setEmotion("calm");
+sm.triggerClick();
+assert.strictEqual(sm.getMotionMode(), "manual_once", "duplicate idle/emotion/click must not cut short single clip");
+assert.strictEqual(sm.getSnapshot().clip.id, "emotion_happy_01");
+
+const dDone = sm.onClipEnded("emotion_happy_01");
+assert.strictEqual(dDone.motionMode, "auto");
+assert.strictEqual(dDone.manual, false);
+assert.strictEqual(dDone.state, "idle");
+assert.strictEqual(dDone.fallback, "webm");
+
+// 3. loop：手动循环锁定，不启动 timer，不被空闲情绪/点击打断；切换为单次后播完回归 auto
+timers.clear();
+const dLoop = sm.playClipById("emotion_shy_01", { loop: true });
+assert.strictEqual(dLoop.motionMode, "manual_loop");
+assert.strictEqual(dLoop.loop, true);
+assert.strictEqual(timers.size, 0);
+
+sm.setEmotion("happy");
+sm.setVoiceState("idle");
+sm.triggerClick();
+assert.strictEqual(sm.getMotionMode(), "manual_loop");
+assert.strictEqual(sm.getSnapshot().clip.id, "emotion_shy_01");
+
+const dSwitchOnce = sm.setManualLoop(false);
+assert.strictEqual(dSwitchOnce.motionMode, "manual_once");
+assert.strictEqual(dSwitchOnce.loop, false);
+assert.strictEqual(timers.size, 1);
+
+const dLoopEnded = sm.onClipEnded("emotion_shy_01");
+assert.strictEqual(dLoopEnded.motionMode, "auto");
+assert.strictEqual(dLoopEnded.state, "idle");
+
+// 4. off：关闭动作后零 timer，任何事件（语音/情绪/离线/上线/拖拽/点击）均保持静态 PNG
+const dOff = sm.setMotionDisabled(true);
+assert.strictEqual(dOff.motionMode, "off");
+assert.strictEqual(dOff.fallback, "png");
+assert.strictEqual(dOff.clip, null);
+assert.strictEqual(timers.size, 0);
+
+sm.setVoiceState("listening");
+sm.setVoiceState("speaking");
+sm.setSpeakingLevel(0.8);
+sm.setVoiceState("idle");
+sm.setEmotion("excited");
+sm.setDragging(true);
+sm.setDragging(false);
+sm.setOnline(false);
+sm.setOnline(true);
+sm.triggerClick();
+assert.strictEqual(sm.getMotionMode(), "off");
+assert.strictEqual(sm.getSnapshot().fallback, "png");
+assert.strictEqual(sm.getSnapshot().clip, null);
+assert.strictEqual(timers.size, 0);
+
+// 5. off -> auto 恢复自动轮播
+const dBackAuto = sm.clearManualClip();
+assert.strictEqual(dBackAuto.motionMode, "auto");
+assert.strictEqual(dBackAuto.motionDisabled, false);
+assert.strictEqual(dBackAuto.fallback, "webm");
+assert.ok(dBackAuto.clip && dBackAuto.clip.id);
+
+sm.destroy();
+console.log("JS_FIVE_MODES_OK");
+"""
+        env = dict(os.environ, PET_WEB_DIR=WEB_DIR)
+        proc = subprocess.run([node, "-e", js_script], capture_output=True, text=True, timeout=10, env=env)
+        self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
+        self.assertIn("JS_FIVE_MODES_OK", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

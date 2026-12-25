@@ -12,11 +12,93 @@
 })(typeof globalThis !== "undefined" ? globalThis : window, function () {
   "use strict";
 
+  const MENU_MIN_VIEWPORT_WIDTH = 420;
+  const MENU_MIN_VIEWPORT_HEIGHT = 400;
+
   function clamp(value, min, max) {
     if (max < min) {
       return min;
     }
     return Math.max(min, Math.min(max, value));
+  }
+
+  /**
+   * 计算菜单打开时所需的独立透明画布窗口边界（与桌宠缩放 scale 完全解耦）：
+   * - 无论桌宠缩小到 0.5x (170x210) 还是放大到 2.0x，菜单可用视口至少达到 minWidth x minHeight；
+   * - 优先向桌宠右侧与下方扩展；若靠近屏幕右/下边缘则自动向左/向上扩展（边缘翻转）；
+   * - 返回 petOffset，使桌宠 DOM 在画布扩展期间保持原屏幕坐标与原缩放尺寸纹丝不动。
+   */
+  function computeMenuCanvasBounds(opts) {
+    const pet = (opts && opts.petBounds) || { x: 0, y: 0, width: 340, height: 420 };
+    const workArea = (opts && opts.workArea) || { x: 0, y: 0, width: 1920, height: 1080 };
+    const minWidth = Math.max(260, Number(opts && opts.minWidth) || MENU_MIN_VIEWPORT_WIDTH);
+    const minHeight = Math.max(240, Number(opts && opts.minHeight) || MENU_MIN_VIEWPORT_HEIGHT);
+
+    const petX = Math.round(Number(pet.x) || 0);
+    const petY = Math.round(Number(pet.y) || 0);
+    const petW = Math.max(1, Math.round(Number(pet.width) || 1));
+    const petH = Math.max(1, Math.round(Number(pet.height) || 1));
+
+    const waX = Math.round(Number(workArea.x) || 0);
+    const waY = Math.round(Number(workArea.y) || 0);
+    const waW = Math.max(petW, Math.round(Number(workArea.width) || 1920));
+    const waH = Math.max(petH, Math.round(Number(workArea.height) || 1080));
+
+    const targetW = Math.min(waW, Math.max(petW, minWidth));
+    const targetH = Math.min(waH, Math.max(petH, minHeight));
+    const expanded = targetW > petW || targetH > petH;
+
+    if (!expanded) {
+      return {
+        expanded: false,
+        canvasBounds: { x: petX, y: petY, width: petW, height: petH },
+        petOffset: { x: 0, y: 0, width: petW, height: petH },
+        expandSideX: "none",
+        expandSideY: "none",
+      };
+    }
+
+    // 水平方向：优先向右扩展（pet 在左侧）；右侧放不下则边缘翻转向左扩展（pet 在右侧）
+    let canvasX = petX;
+    let expandSideX = "right";
+    if (petX + targetW > waX + waW) {
+      canvasX = petX + petW - targetW;
+      expandSideX = "left";
+    }
+    canvasX = Math.round(clamp(canvasX, waX, waX + waW - targetW));
+    // 保证 pet 完整位于画布内
+    if (canvasX > petX) {
+      canvasX = petX;
+    } else if (canvasX + targetW < petX + petW) {
+      canvasX = petX + petW - targetW;
+    }
+
+    // 纵向：优先向下扩展；下方放不下则向上扩展
+    let canvasY = petY;
+    let expandSideY = "down";
+    if (petY + targetH > waY + waH) {
+      canvasY = petY + petH - targetH;
+      expandSideY = "up";
+    }
+    canvasY = Math.round(clamp(canvasY, waY, waY + waH - targetH));
+    if (canvasY > petY) {
+      canvasY = petY;
+    } else if (canvasY + targetH < petY + petH) {
+      canvasY = petY + petH - targetH;
+    }
+
+    return {
+      expanded: true,
+      canvasBounds: { x: canvasX, y: canvasY, width: targetW, height: targetH },
+      petOffset: {
+        x: petX - canvasX,
+        y: petY - canvasY,
+        width: petW,
+        height: petH,
+      },
+      expandSideX,
+      expandSideY,
+    };
   }
 
   /**
@@ -49,9 +131,11 @@
 
   /**
    * 计算侧边悬停子菜单的位置与展开方向：
-   * - 优先展开在主菜单右侧；
-   * - 当右侧空间不足且左侧可用空间足够或更宽敞时，自动翻转至左侧；
-   * - 在极小窗口下保证子菜单始终完整钳制在视口内，不溢出裁切。
+   * - 默认使用正间距 gap（默认 4px）独立并排显示，不与主菜单重叠/合并；
+   * - 优先展开在主菜单右侧；右侧净空间不足时边缘自动翻转至左侧；
+   * - 若当前位置两侧单边都放不下但视口足够容纳主菜单+间距+子菜单并排，返回 adjustedMainLeft 平移主菜单以彻底避免覆盖；
+   * - 若视口偏窄但侧边净空间仍 >= minSubWidth，则把主菜单贴边并压缩子菜单 maxWidth，依然零覆盖；
+   * - 仅在极端超窄窗口（如 0.5x 170x210）物理上无法并排时，退回到视口内安全钳制。
    */
   function computeSubmenuPosition(opts) {
     const mainRect = (opts && opts.mainRect) || { left: 0, right: 0, top: 0, bottom: 0 };
@@ -61,39 +145,89 @@
     const viewportWidth = Math.max(80, Number(opts && opts.viewportWidth) || 340);
     const viewportHeight = Math.max(80, Number(opts && opts.viewportHeight) || 420);
     const pad = Math.max(0, Number(opts && opts.pad) || 6);
-    const overlap = Number.isFinite(Number(opts && opts.overlap)) ? Number(opts.overlap) : 2;
+    const gap = Number.isFinite(Number(opts && opts.gap))
+      ? Math.max(0, Number(opts.gap))
+      : Number.isFinite(Number(opts && opts.overlap))
+        ? -Number(opts.overlap)
+        : 4;
+    const minSubWidth = Math.max(72, Number(opts && opts.minSubWidth) || 96);
 
-    const maxWidth = Math.max(80, viewportWidth - pad * 2);
+    const availTotal = Math.max(80, viewportWidth - pad * 2);
     const maxHeight = Math.max(80, viewportHeight - pad * 2);
-    const effW = Math.min(subWidth, maxWidth);
+    const mainW = Math.max(0, Number(mainRect.right) - Number(mainRect.left));
+    const effW = Math.min(subWidth, availTotal);
     const effH = Math.min(subHeight, maxHeight);
 
-    const spaceRight = viewportWidth - mainRect.right - pad + overlap;
-    const spaceLeft = mainRect.left - pad + overlap;
+    const spaceRight = Math.max(0, viewportWidth - pad - (Number(mainRect.right) + gap));
+    const spaceLeft = Math.max(0, Number(mainRect.left) - gap - pad);
 
     let side = "right";
-    let rawLeft = mainRect.right - overlap;
+    let left = Math.round(Number(mainRect.right) + gap);
+    let maxWidth = Math.round(availTotal);
+    let adjustedMainLeft = null;
+    let overlapsMain = false;
 
     if (spaceRight >= effW) {
       side = "right";
-      rawLeft = mainRect.right - overlap;
-    } else if (spaceLeft >= effW || spaceLeft > spaceRight) {
+      left = Math.round(Number(mainRect.right) + gap);
+      maxWidth = Math.round(Math.max(effW, spaceRight));
+    } else if (spaceLeft >= effW) {
       side = "left";
-      rawLeft = mainRect.left - effW + overlap;
+      left = Math.round(Number(mainRect.left) - gap - effW);
+      maxWidth = Math.round(Math.max(effW, spaceLeft));
+    } else if (mainW + gap + effW <= availTotal) {
+      // 当前位置居中导致单侧放不下，但视口总宽足够并排 -> 平移主菜单彻底杜绝覆盖
+      if (spaceLeft > spaceRight) {
+        side = "left";
+        adjustedMainLeft = Math.round(
+          clamp(pad + effW + gap, pad, viewportWidth - pad - mainW)
+        );
+        left = Math.round(adjustedMainLeft - gap - effW);
+        maxWidth = Math.round(Math.max(effW, adjustedMainLeft - gap - pad));
+      } else {
+        side = "right";
+        adjustedMainLeft = Math.round(
+          clamp(viewportWidth - pad - effW - gap - mainW, pad, viewportWidth - pad - mainW)
+        );
+        left = Math.round(adjustedMainLeft + mainW + gap);
+        maxWidth = Math.round(Math.max(effW, viewportWidth - pad - left));
+      }
+    } else if (availTotal - mainW - gap >= minSubWidth) {
+      // 视口偏窄但仍可在侧边保留可读宽度 -> 主菜单贴边 + 压缩子菜单 maxWidth，仍零覆盖
+      const sideAvail = Math.floor(availTotal - mainW - gap);
+      if (spaceLeft > spaceRight) {
+        side = "left";
+        adjustedMainLeft = Math.round(viewportWidth - pad - mainW);
+        left = Math.round(adjustedMainLeft - gap - sideAvail);
+        maxWidth = sideAvail;
+      } else {
+        side = "right";
+        adjustedMainLeft = Math.round(pad);
+        left = Math.round(adjustedMainLeft + mainW + gap);
+        maxWidth = sideAvail;
+      }
     } else {
-      side = "right";
-      rawLeft = mainRect.right - overlap;
+      // 极端超窄窗口（如 0.5x 170px 宽），物理上无法并排 -> 钳制在视口内保证不溢出
+      side = spaceLeft > spaceRight ? "left" : "right";
+      const rawLeft =
+        side === "left"
+          ? Number(mainRect.left) - gap - effW
+          : Number(mainRect.right) + gap;
+      left = Math.round(clamp(rawLeft, pad, viewportWidth - effW - pad));
+      maxWidth = Math.round(availTotal);
+      overlapsMain = true;
     }
 
-    const left = Math.round(clamp(rawLeft, pad, viewportWidth - effW - pad));
-    const top = Math.round(clamp(triggerRect.top - 4, pad, viewportHeight - effH - pad));
+    const top = Math.round(clamp(Number(triggerRect.top) - 4, pad, viewportHeight - effH - pad));
 
     return {
       left,
       top,
       side,
-      maxWidth: Math.round(maxWidth),
+      maxWidth,
       maxHeight: Math.round(maxHeight),
+      adjustedMainLeft,
+      overlapsMain,
     };
   }
 
@@ -243,6 +377,9 @@
   }
 
   return {
+    MENU_MIN_VIEWPORT_WIDTH,
+    MENU_MIN_VIEWPORT_HEIGHT,
+    computeMenuCanvasBounds,
     computeMainMenuPosition,
     computeSubmenuPosition,
     isPointInRect,
