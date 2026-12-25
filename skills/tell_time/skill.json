@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "id": "tell_time",
+  "name": "报时",
+  "version": "1.0.0",
+  "description": "播报并显示当前本地日期、星期与时间（只读）。",
+  "trigger_phrases": ["现在几点", "几点了", "报时", "今天几号"],
+  "tier": "read_only",
+  "entry_type": "python",
+  "enabled": true,
+  "timeout_ms": 2000,
+  "cooldown_ms": 500,
+  "default_args": {},
+  "input_schema": {
+    "type": "object",
+    "properties": {}
+  }
+}

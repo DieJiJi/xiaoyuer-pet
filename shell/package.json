@@ -1,0 +1,16 @@
+{
+  "name": "xiaoyuer-pet-shell",
+  "version": "0.3.0",
+  "private": true,
+  "description": "小鱼儿桌宠 包3 —— Electron 透明置顶壳与平板通用 Web 视图",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "pack:dir": "electron-builder --config ../build/electron-builder.yml --win --x64 --dir",
+    "build:installer": "electron-builder --config ../build/electron-builder.yml --win nsis --x64"
+  },
+  "devDependencies": {
+    "electron": "33.2.1",
+    "electron-builder": "^26.18.0"
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "id": "play_motion",
+  "name": "伸懒腰",
+  "version": "1.0.0",
+  "description": "触发桌宠壳播放指定的透明动作片段或情绪表现（无系统副作用）。",
+  "trigger_phrases": ["做个动作", "伸懒腰", "开心跳", "表演一下"],
+  "tier": "expression",
+  "entry_type": "python",
+  "enabled": true,
+  "timeout_ms": 2000,
+  "cooldown_ms": 300,
+  "default_args": {
+    "clip_id": "idle_stretch_01"
+  },
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "clip_id": {
+        "type": "string",
+        "description": "动作片段 ID，如 idle_stretch_01 / emotion_happy_01"
+      },
+      "state": {
+        "type": "string",
+        "description": "可选情绪或状态名，如 happy / calm / sleepy"
+      }
+    }
+  }
+}

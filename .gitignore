@@ -1,0 +1,71 @@
+# === 敏感配置与密钥（严禁提交） ===
+config.json
+pet_token.txt
+.env
+.env.*
+*.pem
+*.key
+
+# === 借用的非商用动作素材、鲸鱼娘立绘与音频/语音权重（严禁提交） ===
+*.webm
+shell/web/motions/**/*.webm
+shell/web/assets/*.png
+voice_assets/
+*.wav
+*.mp3
+*.flac
+*.ogg
+*.ckpt
+*.pth
+*.pt
+*.safetensors
+*.onnx
+*.bin
+
+# === 个人截图与媒体测试文件 ===
+Screenshot_*.jpg
+Screenshot_*.png
+
+# === 构建产物、安装包、缓存与依赖 ===
+dist/
+build/cache/
+build/stage/
+node_modules/
+shell/node_modules/
+shell/electron.zip
+*.zip
+*.exe
+*.msi
+*.asar
+
+# === 日志与错误输出 ===
+*.log
+*.err
+logs/
+
+# === Python 缓存与虚拟环境 ===
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+
+# === 本机开发期临时脚本与非发布子目录（含本机路径/IP/私有笔记） ===
+DESIGN.md
+fixex.py
+mkcfg.py
+runtext.py
+runvoice.py
+test-phoebe.py
+z.py
+start-gptsovits.ps1
+fix/
+待定项目-情绪账本/
+pkg1-seg2.md
+
+# === 操作系统与编辑器临时文件 ===
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

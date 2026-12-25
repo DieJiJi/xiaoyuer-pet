@@ -1,0 +1,863 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>小鱼儿桌宠 · 设置与引导</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f6f8fb;
+      --card: #ffffff;
+      --text: #1c2430;
+      --muted: #606f82;
+      --border: #dce3ec;
+      --primary: #2b8be6;
+      --primary-hover: #1c78cf;
+      --ok: #1b9a59;
+      --warn: #c47a13;
+      --err: #d13d3d;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #151921;
+        --card: #1e2430;
+        --text: #edf2f7;
+        --muted: #9aa7b8;
+        --border: #2e3748;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 18px;
+      font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
+      font-size: 13px;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    h1 {
+      margin: 0 0 4px;
+      font-size: 18px;
+      font-weight: 600;
+    }
+    .subtitle {
+      margin: 0 0 14px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+      margin-bottom: 12px;
+    }
+    .card-title {
+      font-size: 14px;
+      font-weight: 600;
+      margin: 0 0 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .field {
+      margin-bottom: 10px;
+    }
+    .field:last-child {
+      margin-bottom: 0;
+    }
+    label {
+      display: block;
+      font-size: 12px;
+      font-weight: 600;
+      margin-bottom: 4px;
+    }
+    .hint {
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 3px;
+    }
+    input[type="text"],
+    input[type="password"],
+    select {
+      width: 100%;
+      padding: 7px 10px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text);
+      font-size: 13px;
+      outline: none;
+    }
+    input:focus, select:focus {
+      border-color: var(--primary);
+    }
+    .row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .row > input {
+      flex: 1;
+    }
+    .btn {
+      padding: 7px 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--text);
+      cursor: pointer;
+      font-size: 12px;
+      white-space: nowrap;
+    }
+    .btn:hover {
+      border-color: var(--primary);
+    }
+    .btn-primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #ffffff;
+    }
+    .btn-primary:hover {
+      background: var(--primary-hover);
+    }
+    .btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+    .badge {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+    }
+    .badge-ok { color: var(--ok); border-color: var(--ok); }
+    .badge-warn { color: var(--warn); border-color: var(--warn); }
+    .badge-err { color: var(--err); border-color: var(--err); }
+    .switch-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 14px;
+    }
+    .status-bar {
+      font-size: 12px;
+      color: var(--muted);
+      min-height: 18px;
+    }
+    .status-bar.is-ok { color: var(--ok); }
+    .status-bar.is-err { color: var(--err); }
+    code {
+      font-family: Consolas, monospace;
+      font-size: 11px;
+    }
+    .wl-toolbar {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+    .wl-toolbar input[type="text"] {
+      flex: 1;
+      min-width: 140px;
+    }
+    .wl-list {
+      max-height: 200px;
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px;
+      margin-bottom: 8px;
+    }
+    .wl-empty {
+      padding: 12px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .wl-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 8px;
+      border-radius: 5px;
+      border-bottom: 1px solid var(--border);
+    }
+    .wl-item:last-child {
+      border-bottom: none;
+    }
+    .wl-item.is-disabled {
+      opacity: 0.58;
+    }
+    .wl-icon {
+      width: 20px;
+      height: 20px;
+      border-radius: 4px;
+      flex-shrink: 0;
+      object-fit: contain;
+      background: rgba(128, 128, 128, 0.14);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .wl-meta {
+      flex: 1;
+      min-width: 0;
+    }
+    .wl-name {
+      font-weight: 600;
+      font-size: 12px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .wl-path {
+      font-size: 11px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-family: Consolas, monospace;
+    }
+    .btn-danger {
+      color: var(--err);
+      border-color: var(--err);
+    }
+    .btn-sm {
+      padding: 3px 8px;
+      font-size: 11px;
+    }
+  </style>
+</head>
+<body>
+  <h1 id="page-title">小鱼儿桌宠 · 设置</h1>
+  <p class="subtitle" id="page-subtitle">
+    所有个人配置、技能与自定义动作包均保存在用户数据目录，应用升级时不会覆盖。
+  </p>
+
+  <form id="setup-form">
+    <!-- 1. 运行模式与云端对接桥 -->
+    <section class="card">
+      <div class="card-title">
+        <span>1. 运行模式与云端对接桥（Bridge）</span>
+        <span id="voice-badge" class="badge badge-warn">语音服务检测中…</span>
+      </div>
+      <div class="field">
+        <label for="service-mode">运行模式</label>
+        <select id="service-mode">
+          <option value="local">纯本地模式（快速测速，不连云端；本地指令 + 短句兜底）</option>
+          <option value="cloud">云端大脑模式（连接 AstrBot Bridge 进行深度对话）</option>
+        </select>
+        <div class="hint" id="mode-hint">纯本地模式下不会发起任何云端 WebSocket 连接，无需填写 Bridge URL 与 Token。</div>
+      </div>
+      <div id="bridge-fields">
+        <div class="field">
+          <label for="bridge-url">Bridge WebSocket 地址</label>
+          <input id="bridge-url" type="text" placeholder="wss://your-host:18765 或 ws://127.0.0.1:18765" />
+        </div>
+        <div class="field">
+          <label for="bridge-token">Bridge Token</label>
+          <div class="row">
+            <input id="bridge-token" type="password" placeholder="粘贴云端对接桥访问令牌（留空则保留现值或环境变量）" />
+            <button type="button" class="btn" data-toggle-secret="bridge-token">显示</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. 云端语音识别（ASR） -->
+    <section class="card">
+      <div class="card-title"><span>2. 语音识别（ASR）</span></div>
+      <div class="field">
+        <label for="asr-provider">ASR 服务商</label>
+        <select id="asr-provider">
+          <option value="openai_compatible">OpenAI 兼容接口（如 SiliconFlow / SenseVoiceSmall）</option>
+          <option value="dashscope">阿里云 DashScope（Paraformer）</option>
+          <option value="mock">Mock 离线占位模式（无麦克风识别）</option>
+        </select>
+      </div>
+      <div class="field" id="asr-baseurl-field">
+        <label for="asr-baseurl">OpenAI 兼容 Base URL</label>
+        <input id="asr-baseurl" type="text" placeholder="https://api.siliconflow.cn/v1" />
+      </div>
+      <div class="field">
+        <label for="asr-key">ASR API Key</label>
+        <div class="row">
+          <input id="asr-key" type="password" placeholder="填写对应服务商的 API Key" />
+          <button type="button" class="btn" data-toggle-secret="asr-key">显示</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. GPT-SoVITS 外部 Sidecar -->
+    <section class="card">
+      <div class="card-title">
+        <span>3. GPT-SoVITS 外部语音合成（Sidecar，不随安装包内置）</span>
+        <span id="sovits-badge" class="badge badge-warn">检测中…</span>
+      </div>
+      <div class="field">
+        <label for="tts-url">GPT-SoVITS HTTP 地址</label>
+        <input id="tts-url" type="text" placeholder="http://127.0.0.1:9880" />
+      </div>
+      <div class="field">
+        <label for="sovits-dir">GPT-SoVITS 本地目录</label>
+        <div class="row">
+          <input id="sovits-dir" type="text" placeholder="例如 C:\GPT-SoVITS\GPT-SoVITS-v4-..." />
+          <button type="button" class="btn" id="btn-pick-sovits">浏览目录</button>
+        </div>
+        <div class="hint">仅用于一键拉起你本机已安装的 GPT-SoVITS 服务（优先识别 runtime\python.exe + api_v2.py 或启动脚本）。</div>
+      </div>
+      <div class="row" style="margin-top: 8px;">
+        <button type="button" class="btn" id="btn-check-sovits">刷新状态</button>
+        <button type="button" class="btn btn-primary" id="btn-start-sovits">启动 GPT-SoVITS</button>
+      </div>
+    </section>
+
+    <!-- 4. 应用白名单批量管理 -->
+    <section class="card">
+      <div class="card-title">
+        <span>4. 应用白名单（本地快路径与技能可用）</span>
+        <span id="wl-count-badge" class="badge badge-warn">0 个已启用</span>
+      </div>
+      <div class="hint" style="margin-bottom: 8px;">
+        点击“扫描本机应用”自动识别桌面与开始菜单快捷方式（已过滤系统危险程序与卸载/帮助项），勾选后一键批量添加，无需手动填路径。
+      </div>
+
+      <label>已登记白名单（支持启用/禁用与移除）</label>
+      <div id="wl-current-list" class="wl-list">
+        <div class="wl-empty">暂无白名单应用</div>
+      </div>
+
+      <label style="margin-top: 10px;">扫描候选应用（多选批量加入）</label>
+      <div class="wl-toolbar">
+        <input id="wl-search" type="text" placeholder="搜索应用名称或 .exe 路径…" />
+        <button type="button" class="btn" id="btn-wl-rescan">扫描本机应用</button>
+        <button type="button" class="btn" id="btn-wl-select-all">全选</button>
+        <button type="button" class="btn btn-primary" id="btn-wl-bulk-add" disabled>批量加入所选 (0)</button>
+      </div>
+      <div id="wl-scan-list" class="wl-list">
+        <div class="wl-empty">点击“扫描本机应用”以列出桌面和开始菜单软件</div>
+      </div>
+      <div class="row" style="justify-content: space-between;">
+        <span id="wl-status" class="hint"></span>
+        <button type="button" class="btn btn-primary" id="btn-wl-save">保存白名单</button>
+      </div>
+    </section>
+
+    <!-- 5. 系统与用户数据目录 -->
+    <section class="card">
+      <div class="card-title"><span>5. 启动与数据目录</span></div>
+      <div class="field switch-row">
+        <div>
+          <label for="chk-autostart" style="margin-bottom: 0;">开机自动启动小鱼儿桌宠</label>
+          <div class="hint">仅对当前 Windows 用户生效（用户级自启）</div>
+        </div>
+        <input id="chk-autostart" type="checkbox" />
+      </div>
+      <div class="field" style="margin-top: 10px;">
+        <div class="hint">用户数据目录：<code id="userdata-path">加载中…</code></div>
+        <div class="row" style="margin-top: 6px;">
+          <button type="button" class="btn" id="btn-open-userdata">打开数据目录</button>
+          <button type="button" class="btn" id="btn-restart-voice">重启语音服务</button>
+        </div>
+      </div>
+    </section>
+
+    <div id="status-bar" class="status-bar"></div>
+
+    <div class="footer">
+      <button type="button" class="btn" id="btn-skip">稍后配置</button>
+      <div class="row">
+        <button type="submit" class="btn btn-primary" id="btn-save">保存并应用</button>
+      </div>
+    </div>
+  </form>
+
+  <script>
+    (function () {
+      "use strict";
+      const api = window.petSetup;
+      if (!api) return;
+
+      const elTitle = document.getElementById("page-title");
+      const elVoiceBadge = document.getElementById("voice-badge");
+      const elSovitsBadge = document.getElementById("sovits-badge");
+      const elServiceMode = document.getElementById("service-mode");
+      const elModeHint = document.getElementById("mode-hint");
+      const elBridgeFields = document.getElementById("bridge-fields");
+      const elBridgeUrl = document.getElementById("bridge-url");
+      const elBridgeToken = document.getElementById("bridge-token");
+      const elAsrProvider = document.getElementById("asr-provider");
+      const elAsrBaseUrlField = document.getElementById("asr-baseurl-field");
+      const elAsrBaseUrl = document.getElementById("asr-baseurl");
+      const elAsrKey = document.getElementById("asr-key");
+      const elTtsUrl = document.getElementById("tts-url");
+      const elSovitsDir = document.getElementById("sovits-dir");
+      const elAutoStart = document.getElementById("chk-autostart");
+      const elUserDataPath = document.getElementById("userdata-path");
+      const elStatusBar = document.getElementById("status-bar");
+      const elWlCountBadge = document.getElementById("wl-count-badge");
+      const elWlCurrentList = document.getElementById("wl-current-list");
+      const elWlScanList = document.getElementById("wl-scan-list");
+      const elWlSearch = document.getElementById("wl-search");
+      const elWlBulkAdd = document.getElementById("btn-wl-bulk-add");
+      const elWlSelectAll = document.getElementById("btn-wl-select-all");
+      const elWlStatus = document.getElementById("wl-status");
+
+      let wlEntries = [];       // [{ name, path, args, cwd, enabled }]
+      let wlAliases = {};
+      let wlCooldownSec = 3.0;
+      let scannedItems = [];    // [{ name, path, exeName, source, icon }]
+      let selectedPaths = new Set();
+
+      function normPathKey(p) {
+        return String(p || "").trim().toLowerCase();
+      }
+
+      function renderCurrentWhitelist() {
+        const enabledCount = wlEntries.filter((e) => e.enabled !== false).length;
+        elWlCountBadge.textContent = enabledCount + " 个已启用 / 共 " + wlEntries.length + " 个";
+        elWlCountBadge.className = "badge " + (enabledCount > 0 ? "badge-ok" : "badge-warn");
+
+        elWlCurrentList.innerHTML = "";
+        if (wlEntries.length === 0) {
+          const empty = document.createElement("div");
+          empty.className = "wl-empty";
+          empty.textContent = "暂无白名单应用，请从下方扫描结果批量添加";
+          elWlCurrentList.appendChild(empty);
+          return;
+        }
+        wlEntries.forEach((entry, idx) => {
+          const row = document.createElement("div");
+          row.className = "wl-item" + (entry.enabled === false ? " is-disabled" : "");
+
+          const chk = document.createElement("input");
+          chk.type = "checkbox";
+          chk.checked = entry.enabled !== false;
+          chk.title = "启用或禁用该白名单应用";
+          chk.addEventListener("change", () => {
+            wlEntries[idx].enabled = chk.checked;
+            renderCurrentWhitelist();
+          });
+
+          const meta = document.createElement("div");
+          meta.className = "wl-meta";
+          const nameEl = document.createElement("div");
+          nameEl.className = "wl-name";
+          nameEl.textContent = entry.name + (entry.enabled === false ? "（已禁用）" : "");
+          const pathEl = document.createElement("div");
+          pathEl.className = "wl-path";
+          pathEl.textContent = entry.path;
+          meta.appendChild(nameEl);
+          meta.appendChild(pathEl);
+
+          const btnDel = document.createElement("button");
+          btnDel.type = "button";
+          btnDel.className = "btn btn-sm btn-danger";
+          btnDel.textContent = "移除";
+          btnDel.addEventListener("click", () => {
+            wlEntries.splice(idx, 1);
+            renderCurrentWhitelist();
+            renderScannedList();
+          });
+
+          row.appendChild(chk);
+          row.appendChild(meta);
+          row.appendChild(btnDel);
+          elWlCurrentList.appendChild(row);
+        });
+      }
+
+      function getFilteredScannedItems() {
+        const kw = elWlSearch.value.trim().toLowerCase();
+        if (!kw) return scannedItems;
+        return scannedItems.filter(
+          (item) =>
+            item.name.toLowerCase().includes(kw) ||
+            item.path.toLowerCase().includes(kw) ||
+            (item.exeName && item.exeName.toLowerCase().includes(kw))
+        );
+      }
+
+      function updateBulkAddButton() {
+        const count = selectedPaths.size;
+        elWlBulkAdd.textContent = "批量加入所选 (" + count + ")";
+        elWlBulkAdd.disabled = count === 0;
+      }
+
+      function renderScannedList() {
+        elWlScanList.innerHTML = "";
+        if (scannedItems.length === 0) {
+          const empty = document.createElement("div");
+          empty.className = "wl-empty";
+          empty.textContent = "点击“扫描本机应用”以列出桌面和开始菜单软件";
+          elWlScanList.appendChild(empty);
+          updateBulkAddButton();
+          return;
+        }
+        const existingPathSet = new Set(wlEntries.map((e) => normPathKey(e.path)));
+        const filtered = getFilteredScannedItems();
+        if (filtered.length === 0) {
+          const empty = document.createElement("div");
+          empty.className = "wl-empty";
+          empty.textContent = "没有匹配搜索条件的应用";
+          elWlScanList.appendChild(empty);
+          updateBulkAddButton();
+          return;
+        }
+
+        filtered.forEach((item) => {
+          const pKey = normPathKey(item.path);
+          const alreadyIn = existingPathSet.has(pKey);
+          const row = document.createElement("div");
+          row.className = "wl-item";
+
+          const chk = document.createElement("input");
+          chk.type = "checkbox";
+          chk.disabled = alreadyIn;
+          chk.checked = !alreadyIn && selectedPaths.has(pKey);
+          chk.addEventListener("change", () => {
+            if (chk.checked) {
+              selectedPaths.add(pKey);
+            } else {
+              selectedPaths.delete(pKey);
+            }
+            updateBulkAddButton();
+          });
+
+          let iconEl;
+          if (item.icon) {
+            iconEl = document.createElement("img");
+            iconEl.className = "wl-icon";
+            iconEl.src = item.icon;
+            iconEl.alt = "";
+          } else {
+            iconEl = document.createElement("span");
+            iconEl.className = "wl-icon";
+            iconEl.textContent = "App";
+          }
+
+          const meta = document.createElement("div");
+          meta.className = "wl-meta";
+          const nameEl = document.createElement("div");
+          nameEl.className = "wl-name";
+          nameEl.textContent = item.name + (alreadyIn ? "（已在白名单）" : "");
+          const pathEl = document.createElement("div");
+          pathEl.className = "wl-path";
+          pathEl.textContent = item.path;
+          meta.appendChild(nameEl);
+          meta.appendChild(pathEl);
+
+          row.appendChild(chk);
+          row.appendChild(iconEl);
+          row.appendChild(meta);
+          elWlScanList.appendChild(row);
+        });
+        updateBulkAddButton();
+      }
+
+      async function runWhitelistScan() {
+        elWlStatus.textContent = "正在扫描桌面与开始菜单快捷方式…";
+        try {
+          const res = await api.scanWhitelistShortcuts();
+          if (res && res.ok) {
+            scannedItems = Array.isArray(res.items) ? res.items : [];
+            selectedPaths.clear();
+            const errCount = Number(res.errorCount || 0);
+            const parts = [
+              "共扫描 " + (res.scannedCount || 0) + " 个快捷方式，筛选出 " + scannedItems.length + " 个安全应用",
+            ];
+            if (errCount > 0) {
+              parts.push("跳过 " + errCount + " 个异常项");
+            }
+            if (res.timedOut) {
+              parts.push("已超时，显示部分结果");
+            }
+            elWlStatus.textContent = parts.join("；");
+            renderScannedList();
+          } else {
+            const partial = res && Array.isArray(res.items) ? res.items : [];
+            if (partial.length > 0) {
+              scannedItems = partial;
+              selectedPaths.clear();
+              renderScannedList();
+            }
+            const errCount = Number((res && res.errorCount) || 0);
+            elWlStatus.textContent =
+              ((res && res.error) || "扫描失败") + (errCount > 0 ? "（异常 " + errCount + " 项）" : "");
+          }
+        } catch (_err) {
+          elWlStatus.textContent = "扫描出错（已安全拦截，请稍后重试）";
+        }
+      }
+
+      document.getElementById("btn-wl-rescan").addEventListener("click", runWhitelistScan);
+      elWlSearch.addEventListener("input", renderScannedList);
+
+      elWlSelectAll.addEventListener("click", () => {
+        const existingPathSet = new Set(wlEntries.map((e) => normPathKey(e.path)));
+        const available = getFilteredScannedItems().filter((it) => !existingPathSet.has(normPathKey(it.path)));
+        const allSelected = available.length > 0 && available.every((it) => selectedPaths.has(normPathKey(it.path)));
+        if (allSelected) {
+          available.forEach((it) => selectedPaths.delete(normPathKey(it.path)));
+        } else {
+          available.forEach((it) => selectedPaths.add(normPathKey(it.path)));
+        }
+        renderScannedList();
+      });
+
+      function commitSelectedScannedItems() {
+        if (selectedPaths.size === 0) return 0;
+        const existingNames = new Set(wlEntries.map((e) => e.name.toLowerCase()));
+        const existingPaths = new Set(wlEntries.map((e) => normPathKey(e.path)));
+        let added = 0;
+        for (const item of scannedItems) {
+          const pKey = normPathKey(item.path);
+          if (!selectedPaths.has(pKey) || existingPaths.has(pKey)) continue;
+          let finalName = item.name;
+          let suffix = 2;
+          while (existingNames.has(finalName.toLowerCase())) {
+            finalName = item.name + " (" + suffix + ")";
+            suffix += 1;
+          }
+          existingNames.add(finalName.toLowerCase());
+          existingPaths.add(pKey);
+          wlEntries.push({
+            name: finalName,
+            path: item.path,
+            args: [],
+            cwd: "",
+            enabled: true,
+          });
+          added += 1;
+        }
+        selectedPaths.clear();
+        return added;
+      }
+
+      elWlBulkAdd.addEventListener("click", () => {
+        const added = commitSelectedScannedItems();
+        renderCurrentWhitelist();
+        renderScannedList();
+        if (added > 0) {
+          elWlStatus.textContent = "已批量加入 " + added + " 个应用，请点击“保存白名单”生效";
+        }
+      });
+
+      document.getElementById("btn-wl-save").addEventListener("click", async () => {
+        commitSelectedScannedItems();
+        elWlStatus.textContent = "正在原子保存白名单…";
+        const res = await api.saveWhitelist({
+          entries: wlEntries,
+          aliases: wlAliases,
+          cooldownSec: wlCooldownSec,
+        });
+        if (res && res.ok) {
+          if (res.whitelist) {
+            wlEntries = Array.isArray(res.whitelist.entries) ? res.whitelist.entries : [];
+            wlAliases = res.whitelist.aliases || {};
+            wlCooldownSec = typeof res.whitelist.cooldownSec === "number" ? res.whitelist.cooldownSec : 3.0;
+          }
+          renderCurrentWhitelist();
+          renderScannedList();
+          elWlStatus.textContent = "白名单已保存生效（已热重载，无需重启）！";
+          setStatus("应用白名单已原子保存并热重载！", "ok");
+        } else {
+          elWlStatus.textContent = (res && res.error) || "保存白名单失败";
+          setStatus((res && res.error) || "保存白名单失败", "err");
+        }
+      });
+
+      function setStatus(msg, kind) {
+        elStatusBar.textContent = msg || "";
+        elStatusBar.className = "status-bar" + (kind === "ok" ? " is-ok" : kind === "err" ? " is-err" : "");
+      }
+
+      function syncAsrFields() {
+        elAsrBaseUrlField.style.display = elAsrProvider.value === "openai_compatible" ? "block" : "none";
+      }
+      elAsrProvider.addEventListener("change", syncAsrFields);
+
+      function syncModeFields() {
+        const isLocal = elServiceMode.value !== "cloud";
+        if (elBridgeFields) {
+          elBridgeFields.style.opacity = isLocal ? "0.55" : "1";
+        }
+        if (elModeHint) {
+          elModeHint.textContent = isLocal
+            ? "纯本地模式下不会发起任何云端 WebSocket 连接，无需填写 Bridge URL 与 Token。"
+            : "云端模式下将连接下方 AstrBot Bridge 进行深度对话，同时保留本地快路径指令加速。";
+        }
+      }
+      elServiceMode.addEventListener("change", syncModeFields);
+
+      document.querySelectorAll("[data-toggle-secret]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const target = document.getElementById(btn.getAttribute("data-toggle-secret"));
+          if (!target) return;
+          const showing = target.type === "text";
+          target.type = showing ? "password" : "text";
+          btn.textContent = showing ? "显示" : "隐藏";
+        });
+      });
+
+      async function refreshVoiceStatus() {
+        try {
+          const st = await api.getVoiceStatus();
+          if (st && st.running) {
+            elVoiceBadge.textContent = st.external ? "语音服务：外部运行中" : "语音服务：运行中";
+            elVoiceBadge.className = "badge badge-ok";
+          } else {
+            elVoiceBadge.textContent = "语音服务：未运行";
+            elVoiceBadge.className = "badge badge-warn";
+          }
+        } catch (_err) {
+          elVoiceBadge.textContent = "语音服务：状态未知";
+          elVoiceBadge.className = "badge badge-err";
+        }
+      }
+
+      async function refreshSovitsStatus() {
+        elSovitsBadge.textContent = "检测中…";
+        elSovitsBadge.className = "badge badge-warn";
+        try {
+          const st = await api.checkGptSovitsStatus(elTtsUrl.value.trim());
+          if (st && st.running) {
+            elSovitsBadge.textContent = "运行中 (" + (st.statusCode || "OK") + ")";
+            elSovitsBadge.className = "badge badge-ok";
+          } else {
+            elSovitsBadge.textContent = "未启动";
+            elSovitsBadge.className = "badge badge-err";
+          }
+        } catch (_err) {
+          elSovitsBadge.textContent = "检测失败";
+          elSovitsBadge.className = "badge badge-err";
+        }
+      }
+
+      document.getElementById("btn-pick-sovits").addEventListener("click", async () => {
+        const picked = await api.pickGptSovitsDir();
+        if (picked) {
+          elSovitsDir.value = picked;
+        }
+      });
+
+      document.getElementById("btn-check-sovits").addEventListener("click", refreshSovitsStatus);
+
+      document.getElementById("btn-start-sovits").addEventListener("click", async () => {
+        setStatus("正在启动 GPT-SoVITS 外部服务…", "");
+        const res = await api.startGptSovits({
+          dir: elSovitsDir.value.trim(),
+          baseUrl: elTtsUrl.value.trim(),
+        });
+        if (res && res.ok) {
+          setStatus(res.message || "已发送启动指令", "ok");
+          setTimeout(refreshSovitsStatus, 2500);
+        } else {
+          setStatus((res && res.error) || "启动失败", "err");
+        }
+      });
+
+      document.getElementById("btn-open-userdata").addEventListener("click", () => {
+        api.openUserDataDir();
+      });
+
+      document.getElementById("btn-restart-voice").addEventListener("click", async () => {
+        setStatus("正在重启本地语音服务…", "");
+        const res = await api.restartVoiceService();
+        if (res && res.ok) {
+          setStatus("语音服务已重启", "ok");
+        } else {
+          setStatus((res && res.error) || "语音服务重启失败", "err");
+        }
+        setTimeout(refreshVoiceStatus, 1000);
+      });
+
+      elAutoStart.addEventListener("change", async () => {
+        const res = await api.setAutoStart(elAutoStart.checked);
+        if (res && res.ok) {
+          setStatus(elAutoStart.checked ? "已开启开机自启动" : "已关闭开机自启动", "ok");
+        }
+      });
+
+      document.getElementById("btn-skip").addEventListener("click", async () => {
+        await api.dismissWizard();
+        api.closeWindow();
+      });
+
+      document.getElementById("setup-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        commitSelectedScannedItems();
+        renderCurrentWhitelist();
+        renderScannedList();
+        setStatus("正在保存配置…", "");
+        const res = await api.saveSettings({
+          mode: elServiceMode.value === "cloud" ? "cloud" : "local",
+          bridgeUrl: elBridgeUrl.value.trim(),
+          bridgeToken: elBridgeToken.value.trim(),
+          asrProvider: elAsrProvider.value,
+          asrBaseUrl: elAsrBaseUrl.value.trim(),
+          asrApiKey: elAsrKey.value.trim(),
+          ttsBaseUrl: elTtsUrl.value.trim(),
+          gptSovitsDir: elSovitsDir.value.trim(),
+          autoStart: elAutoStart.checked,
+          whitelist: {
+            entries: wlEntries,
+            aliases: wlAliases,
+            cooldownSec: wlCooldownSec,
+          },
+        });
+        if (res && res.ok) {
+          setStatus("配置已保存到用户数据目录并应用！", "ok");
+          setTimeout(refreshVoiceStatus, 1000);
+        } else {
+          setStatus((res && res.error) || "保存失败", "err");
+        }
+      });
+
+      (async () => {
+        const state = await api.loadState();
+        if (!state) return;
+        if (state.isFirstRun) {
+          elTitle.textContent = "小鱼儿桌宠 · 首次运行向导";
+        }
+        elUserDataPath.textContent = state.userDataDir || "";
+        const s = state.settings || {};
+        elServiceMode.value = s.mode === "cloud" ? "cloud" : "local";
+        elBridgeUrl.value = s.bridgeUrl || "";
+        elBridgeToken.value = s.bridgeToken || "";
+        elAsrProvider.value = s.asrProvider || "openai_compatible";
+        elAsrBaseUrl.value = s.asrBaseUrl || "https://api.siliconflow.cn/v1";
+        elAsrKey.value = s.asrApiKey || "";
+        elTtsUrl.value = s.ttsBaseUrl || "http://127.0.0.1:9880";
+        elSovitsDir.value = s.gptSovitsDir || "";
+        elAutoStart.checked = Boolean(s.autoStart);
+        const wl = state.whitelist || {};
+        wlEntries = Array.isArray(wl.entries) ? wl.entries : [];
+        wlAliases = wl.aliases || {};
+        wlCooldownSec = typeof wl.cooldownSec === "number" ? wl.cooldownSec : 3.0;
+        renderCurrentWhitelist();
+        renderScannedList();
+        syncAsrFields();
+        syncModeFields();
+        refreshVoiceStatus();
+        refreshSovitsStatus();
+      })();
+    })();
+  </script>
+</body>
+</html>

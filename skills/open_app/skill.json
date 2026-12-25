@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "id": "open_app",
+  "name": "打开白名单应用",
+  "version": "1.0.0",
+  "description": "打开本地白名单中预先登记的桌面应用（需桌面确认，严禁任意命令执行）。",
+  "trigger_phrases": ["打开应用", "打开软件", "启动应用", "帮我打开"],
+  "tier": "sensitive",
+  "entry_type": "python",
+  "enabled": true,
+  "timeout_ms": 5000,
+  "cooldown_ms": 1500,
+  "default_args": {},
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string",
+        "description": "白名单中登记的应用名称或别名"
+      }
+    }
+  }
+}

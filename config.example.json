@@ -1,0 +1,124 @@
+{
+  "_comment": "复制为 config.json 后填写。这里只有占位符；真实 token/key 只写进 config.json 或环境变量，不要提交/外发。",
+  "log_level": "INFO",
+  "mode": "local",
+  "bridge": {
+    "enabled": false,
+    "url": "ws://<CLOUD_HOST>:18765",
+    "token": "<PET_BRIDGE_TOKEN>",
+    "token_env": "PET_BRIDGE_TOKEN",
+    "session_id": "default",
+    "connect_timeout": 10,
+    "reply_timeout": 90
+  },
+  "audio": {
+    "sample_rate": 16000,
+    "frame_ms": 30,
+    "input_device": null,
+    "output_device": null
+  },
+  "vad": {
+    "start_ms": 120,
+    "end_silence_ms": 600,
+    "short_end_silence_ms": 380,
+    "short_utterance_max_ms": 2200,
+    "preroll_ms": 300,
+    "max_segment_ms": 20000,
+    "min_utterance_ms": 300,
+    "min_rms": 300,
+    "noise_ratio": 3.0,
+    "initial_noise_rms": 150,
+    "noise_adapt": 0.05
+  },
+  "barge_in": {
+    "enabled": true,
+    "threshold_boost": 2.5
+  },
+  "asr": {
+    "provider": "openai_compatible",
+    "openai_compatible": {
+      "base_url": "https://api.siliconflow.cn/v1",
+      "model": "FunAudioLLM/SenseVoiceSmall",
+      "api_key": "<ASR_API_KEY>",
+      "api_key_env": "ASR_API_KEY",
+      "timeout": 8,
+      "use_system_proxy": false,
+      "keep_alive": true
+    },
+    "dashscope": {
+      "url": "wss://dashscope.aliyuncs.com/api-ws/v1/inference",
+      "model": "paraformer-realtime-v2",
+      "api_key": "<DASHSCOPE_API_KEY>",
+      "api_key_env": "DASHSCOPE_API_KEY",
+      "timeout": 15,
+      "parameters": {}
+    },
+    "mock": {
+      "text": "你好呀"
+    }
+  },
+  "tts": {
+    "base_url": "http://127.0.0.1:9880",
+    "api_version": "v2",
+    "ref_audio_path": "<ABSOLUTE_PATH_TO_YOUR_REFERENCE_WAV>",
+    "prompt_text": "<TRANSCRIPT_OF_REFERENCE_WAV>",
+    "prompt_lang": "zh",
+    "text_lang": "zh",
+    "gpt_weights": "<ABSOLUTE_PATH_TO>/GPT_weights_v2/your_voice.ckpt",
+    "sovits_weights": "<ABSOLUTE_PATH_TO>/SoVITS_weights_v2/your_voice.pth",
+    "load_weights_on_start": false,
+    "timeout": 60,
+    "params": {
+      "text_split_method": "cut0",
+      "batch_size": 1,
+      "speed_factor": 1.0,
+      "top_k": 15,
+      "top_p": 1.0,
+      "temperature": 1.0
+    }
+  },
+  "splitter": {
+    "min_chars": 4,
+    "soft_max_chars": 40,
+    "hard_max_chars": 90,
+    "strip_brackets": true
+  },
+  "whitelist": {
+    "cooldown_sec": 3.0,
+    "apps": {
+      "记事本": "C:\\Windows\\System32\\notepad.exe",
+      "计算器": "C:\\Windows\\System32\\calc.exe",
+      "<APP_NAME>": {
+        "path": "<ABSOLUTE_PATH_TO_APP>.exe",
+        "args": []
+      }
+    },
+    "aliases": {
+      "notepad": "记事本",
+      "calc": "计算器"
+    }
+  },
+  "skills": {
+    "enabled": true,
+    "dir": "",
+    "confirm_timeout_sec": 15.0,
+    "speak_result": true,
+    "auto_approve_open_local": false,
+    "auto_approve_open_apps": [],
+    "auto_approve_close_local": false
+  },
+  "fast_path": {
+    "enabled": true,
+    "cue_mode": "beep",
+    "parallel_cue": true,
+    "cache_cue_audio": true,
+    "cue_cache_max_entries": 64
+  },
+  "shell": {
+    "enabled": true,
+    "host": "127.0.0.1",
+    "port": 18766,
+    "web_enabled": false,
+    "web_port": 18767
+  }
+}

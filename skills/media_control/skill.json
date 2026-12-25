@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "id": "media_control",
+  "name": "音量与媒体控制",
+  "version": "1.0.0",
+  "description": "使用 Windows 标准媒体虚拟键（ctypes user32，无外部依赖）调节音量、静音或控制媒体播放/切歌。",
+  "trigger_phrases": ["音量大一点", "音量小一点", "静音", "下一首", "上一首", "暂停播放", "继续播放"],
+  "tier": "read_only",
+  "entry_type": "python",
+  "enabled": true,
+  "timeout_ms": 2000,
+  "cooldown_ms": 300,
+  "default_args": {},
+  "input_schema": {
+    "type": "object",
+    "required": ["action"],
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": ["volume_up", "volume_down", "volume_mute", "play_pause", "next_track", "prev_track", "stop"],
+        "description": "要执行的音量或媒体动作"
+      },
+      "steps": {
+        "type": "integer",
+        "description": "音量调节步数（仅 volume_up / volume_down 生效，范围 1~10，默认 3）"
+      }
+    }
+  }
+}

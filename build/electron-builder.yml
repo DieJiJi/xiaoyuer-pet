@@ -1,0 +1,72 @@
+appId: com.xiaoyuer.pet
+productName: XiaoYuErPet
+copyright: Copyright (c) 2026 XiaoYuErPet
+asar: true
+
+directories:
+  output: ../dist
+  buildResources: ../build
+
+# 复用 shell/node_modules/electron/dist（Electron 33.2.1），避免重复下载 ~115MB Electron 压缩包
+electronVersion: 33.2.1
+electronDist: ./node_modules/electron/dist
+
+files:
+  - main.js
+  - preload.js
+  - user-data.js
+  - runtime-manager.js
+  - shortcut-scanner.js
+  - setup.html
+  - setup-preload.js
+  - package.json
+  - web/**/*
+  # 硬性排除：借用的非商用 WebM 动作片段绝不进入安装包（仅保留 manifest.json 与 README.md）
+  - "!web/motions/sample/clips/*.webm"
+  - "!web/motions/**/*.webm"
+  # 排除开发期临时文件与敏感配置
+  - "!electron.zip"
+  - "!*.log"
+  - "!*.err"
+  - "!config.json"
+  - "!pet_token.txt"
+
+extraResources:
+  - from: ../build/stage/backend
+    to: backend
+    filter:
+      - "**/*"
+      - "!**/__pycache__/**"
+      - "!**/*.pyc"
+  - from: ../build/stage/defaults
+    to: defaults
+    filter:
+      - "**/*"
+      - "!**/*.webm"
+      - "!**/__pycache__/**"
+      - "!**/*.pyc"
+  - from: ../build/stage/python-embed
+    to: python-embed
+    filter:
+      - "**/*"
+      - "!**/__pycache__/**"
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  # Phase 1 无代码签名证书，关闭签名与可执行文件资源重写（跳过 winCodeSign 下载）
+  signAndEditExecutable: false
+  artifactName: "${productName}-Setup-${version}-${arch}.${ext}"
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: "小鱼儿桌宠"
+  uninstallDisplayName: "小鱼儿桌宠 (${version})"
+  deleteAppDataOnUninstall: false
+  runAfterFinish: true

@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "id": "close_app",
+  "name": "关闭白名单应用",
+  "version": "1.0.0",
+  "description": "关闭本地白名单中预先登记的桌面应用（需桌面确认，先优雅关闭窗口，超时后终止进程树，如实汇报结果）。",
+  "trigger_phrases": ["关闭应用", "关闭软件", "关掉软件", "退出应用", "关闭后台"],
+  "tier": "sensitive",
+  "entry_type": "python",
+  "enabled": true,
+  "timeout_ms": 10000,
+  "cooldown_ms": 1500,
+  "default_args": {},
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string",
+        "description": "白名单中登记的应用名称或别名"
+      },
+      "graceful_timeout_sec": {
+        "type": "number",
+        "description": "优雅关闭窗口等待超时秒数（默认 3.0，范围 0.2~6.0）"
+      }
+    }
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "id": "minimize_app",
+  "name": "最小化白名单应用",
+  "version": "1.0.0",
+  "description": "将本地白名单中正在运行的桌面应用窗口最小化（仅限白名单应用，记录审计日志）。",
+  "trigger_phrases": ["最小化", "收起窗口", "隐藏窗口"],
+  "tier": "read_only",
+  "entry_type": "python",
+  "enabled": true,
+  "timeout_ms": 3000,
+  "cooldown_ms": 500,
+  "default_args": {},
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string",
+        "description": "白名单中登记的应用名称或别名"
+      }
+    }
+  }
+}

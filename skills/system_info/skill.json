@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "id": "system_info",
+  "name": "系统状态",
+  "version": "1.0.0",
+  "description": "查看本地时间、电量与基础 CPU 状态（只读，不读取用户名、主机名、路径或密钥）。",
+  "trigger_phrases": ["系统状态", "电脑状态", "还有多少电", "查看电量", "CPU负载"],
+  "tier": "read_only",
+  "entry_type": "python",
+  "enabled": true,
+  "timeout_ms": 3000,
+  "cooldown_ms": 1000,
+  "default_args": {},
+  "input_schema": {
+    "type": "object",
+    "properties": {}
+  }
+}
